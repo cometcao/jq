@@ -146,9 +146,12 @@ def series(iid, n=60):
     return rows[-n:]
 
 
-def fmt(v, kind):
+def fmt(v, kind, iid=None):
     if v is None:
         return "—"
+    if iid == "INST_INSIDER_NET" and kind == "cnt":
+        # 值 = 减持公告 − 增持公告；负=增持公告更多。直接写清方向，避免把符号读成净卖出
+        return f"增持多 {abs(v):.0f} 条" if v < 0 else (f"减持多 {v:.0f} 条" if v > 0 else "持平")
     if kind == "pct1":
         return f"{v:.2f}%"
     if kind == "pct4":
@@ -432,7 +435,7 @@ def build_market():
         cur, prev = vals[-1], (vals[-2] if len(vals) > 1 else None)
         dtxt, dcls, _ = delta(cur, prev, kind)
         html.append(
-            f'<div class="rn">{ring}</div><div class="nm">{label} <b>{fmt(cur, kind)}</b></div>'
+            f'<div class="rn">{ring}</div><div class="nm">{label} <b>{fmt(cur, kind, iid)}</b></div>'
             f'<div class="dcol"><span class="{dcls}">{dtxt}</span><div class="bs">{basis_of(iid, s[-1]["data_period"])}</div></div>'
             f'<div class="pos">{cell_visual(vals, iid)}</div>{cell_spark(vals, freq, iid)}')
 
@@ -487,7 +490,7 @@ def build_market():
         if not r.get("has_series"):
             # 无序列（区间汇总/阈值类）：只给现值与基准，不画位置条
             _b = ("阈值 50%" if ("占比" in label) else (r.get("freq") or "无上期"))
-            html.append(f'<div class="rn">{ring}</div><div class="nm">{label} <b>{fmt(r["value"], kind)}</b></div>'
+            html.append(f'<div class="rn">{ring}</div><div class="nm">{label} <b>{fmt(r["value"], kind, iid)}</b></div>'
                         f'<div class="dcol grey">—<div class="bs">{_b}</div></div>'
                         '<div class="none">无序列</div><div class="mini none">区间/阈值</div>')
             return
@@ -497,7 +500,7 @@ def build_market():
         dtxt, dcls, _ = delta(cur, prev, kind)
         basis = basis_of(iid, None) if r.get("prev_period") else "无上期"
         html.append(
-            f'<div class="rn">{ring}</div><div class="nm">{label} <b>{fmt(cur, kind)}</b></div>'
+            f'<div class="rn">{ring}</div><div class="nm">{label} <b>{fmt(cur, kind, iid)}</b></div>'
             f'<div class="dcol"><span class="{dcls}">{dtxt}</span><div class="bs">{basis}</div></div>'
             f'<div class="pos">{cell_visual(ser, iid)}</div>{cell_spark(ser, freq, iid)}')
 

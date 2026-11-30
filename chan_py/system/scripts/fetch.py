@@ -831,9 +831,19 @@ def p_insider_net(_df=None):
     cut, ctitles = _cninfo_search("减持", start.isoformat(), end.isoformat())
     bct, btitles = _cninfo_search("增持", start.isoformat(), end.isoformat())
     net = cut - bct
+    # 把两个原始条数一并落盘（证据行要写清"增持 X / 减持 Y"，避免把条数差读成净买卖）
+    try:
+        _cd = os.path.join(ROOT, "data", "cache")
+        os.makedirs(_cd, exist_ok=True)
+        with io.open(os.path.join(_cd, "insider_counts.json"), "w", encoding="utf-8") as _f:
+            json.dump({"as_of": _trade_day_of(), "up": bct, "down": cut,
+                       "window": f"{start.isoformat()}~{end.isoformat()}"}, _f, ensure_ascii=False)
+    except Exception:
+        pass
     return ({"指标": "产业资本增减持（公告条数口径）",
              "值": f"{net:+d} 条",
-             "对比": f"近 30 天 减持公告 {cut} 条 / 增持公告 {bct} 条（巨潮全文检索）"},
+             "增持条数": bct, "减持条数": cut,
+             "对比": f"近 30 天 增持公告 {bct} 条 / 减持公告 {cut} 条（巨潮全文检索）"},
             {"data_period": _trade_day_of()})
 
 

@@ -837,6 +837,22 @@ def unit_sector_events_present():
         ck("回退时注明是市场层日历", "该板块无专属事件" in one)
 
 
+def unit_insider_counts_visible():
+    """产业资本：证据行必须同时给出「增持 X 条 / 减持 Y 条」，条数差不得读成净买卖（V2.150.0）。"""
+    import re as _re
+    pages = sorted(__import__("glob").glob(os.path.join(ROOT, "reports", "*-market-state.md")))
+    t = io.open(pages[-1], encoding="utf-8").read()
+    line = next((x for x in t.splitlines() if "产业资本" in x), "")
+    ck("产业资本证据行存在", bool(line), t[-80:])
+    ck("同时给出增持与减持条数",
+       bool(_re.search(r"增持公告 \d+ 条", line)) and bool(_re.search(r"减持公告 \d+ 条", line)), line[:80])
+    ck("写明条数口径不代表净买卖", ("不代表净买入" in line) or ("不代表金额" in line), line[-60:])
+    # 方向词必须与符号一致：差<0 → 增持公告更多
+    m = _re.search(r"差 ([+-]?\d+)", line)
+    if m and int(m.group(1)) < 0:
+        ck("差为负时写「增持公告更多」", "增持公告更多" in line, line[:60])
+
+
 def main():
     verbose = "-v" in sys.argv
     for fn in (unit_card_fmt, unit_card_delta, unit_card_pos_spark, unit_events_info_level,
@@ -846,7 +862,7 @@ def main():
                unit_turnover_provider, unit_tsf_caliber, unit_event_links,
                unit_sector_c2_fresh, unit_prev_period_correct, unit_no_old_turnover_name, unit_card_series_units,
                unit_network_fallback, unit_time_edges, unit_event_rules,
-               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present):
+               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible):
         try:
             fn()
         except Exception as e:

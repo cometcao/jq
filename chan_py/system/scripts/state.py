@@ -535,10 +535,24 @@ def build(policy, include_events=False, replay=None):
     ok, tag = allow("INST_INSIDER_NET")
     v = val("INST_INSIDER_NET")
     if ok and v is not None:
-        word = "净减持" if v > 0 else ("净增持" if v < 0 else "持平")
-        rings[4].add(f"产业资本{word}（{period('INST_INSIDER_NET')}）",
-                     f"近 30 天减持公告与增持公告条数之差 {v:+.0f} 条（巨潮全文检索）",
-                     "只说明公告条数，不代表金额与规模", tag)
+        # 条数口径：只报"增持公告 X 条 / 减持公告 Y 条"，不把条数差读成净买入/净卖出
+        _up = _down = None
+        try:
+            with io.open(os.path.join(ROOT, "data", "cache", "insider_counts.json"), encoding="utf-8") as _cf:
+                _c = json.load(_cf)
+            _up, _down = _c.get("up"), _c.get("down")
+        except Exception:
+            _up = _down = None
+        if _up is not None and _down is not None:
+            word = ("增持公告更多" if v < 0 else ("减持公告更多" if v > 0 else "两者持平"))
+            rings[4].add(f"产业资本{word}（{period('INST_INSIDER_NET')}）",
+                         f"近 30 天增持公告 {_up:.0f} 条 / 减持公告 {_down:.0f} 条（差 {v:+.0f}，巨潮全文检索）",
+                         "条数口径：不代表增减持金额，也不代表净买入/净卖出", tag)
+        else:
+            word = "净减持" if v > 0 else ("净增持" if v < 0 else "持平")
+            rings[4].add(f"产业资本{word}（{period('INST_INSIDER_NET')}）",
+                         f"近 30 天减持公告与增持公告条数之差 {v:+.0f} 条（巨潮全文检索）",
+                         "只说明公告条数，不代表金额与规模", tag)
 
     # C6 参与度：两市股票成交额（交易所官方口径，不得用单板块成交额代替）
     ok, tag = allow("MKT_TURNOVER")
