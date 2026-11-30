@@ -1302,7 +1302,6 @@ def _write_sector_page(as_of, body, sector):
     """写单个板块页（与主流程同格式），供 --all-sectors 批量刷新。"""
     os.makedirs(REPORTS, exist_ok=True)
     head = f"as-of {as_of}（最新交易日；板块层 · 目标板块：{sector}；行内 * 表示数据期早于 as-of）"
-    body += fresh_block(as_of, "板块")
     text = f"{head}\n{body}\n"
     p = os.path.join(REPORTS, f"{as_of}-sector-{sector}-state.md")
     with io.open(p, "w", encoding="utf-8") as f:
@@ -1318,7 +1317,10 @@ def build_sector(policy, sector=None, replay=None):
                 sector = json.load(fh).get("name", "半导体")
         except Exception:
             sector = "半导体"
-    as_of = period("SECTOR_PCT") or period("SECTOR_AMT") or _latest_trade_day()
+    # as-of 取「申万日面板最新日期」，与 C6 用的指数行情同源；facts 可能还在 T+1
+    _panels = sorted(glob.glob(os.path.join(ROOT, "data", "sw", "daily", "*.json")))
+    _panel_day = os.path.basename(_panels[-1])[:10] if _panels else ""
+    as_of = max([x for x in (_panel_day, period("SECTOR_PCT") or "", period("SECTOR_AMT") or "") if x])
     rings = [Ring("C1", "行业政策"), Ring("C2", "供给份额"), Ring("C3", "相对贵贱"),
              Ring("C4", "杠杆与资金池"), Ring("C5", "主体行为"), Ring("C6", "结果")]
 
@@ -1405,6 +1407,8 @@ def build_sector(policy, sector=None, replay=None):
     elif not sw_share_done:
         rings[1].add("不可读（—）", "板块成交额或两市股票成交额缺失", "该环无证据")
     # C3 相对贵贱：板块 PE ÷ 沪深300 PE
+    # 优先用申万日面板自带的 pe_ttm（每日更新、覆盖 124 个二级板块）；
+    # 映射到中证行业指数的（有 sector_val 缓存）优先用它，因为口径与指数一致。
     _idx_map = {}
     try:
         with io.open(os.path.join(ROOT, "data", "sector_index_map.json"), encoding="utf-8") as f:
@@ -1414,17 +1418,43 @@ def build_sector(policy, sector=None, replay=None):
     _has_own_index = bool(_idx_map.get(sector))
     _sv = _sector_val_of(sector) if _has_own_index else None
     v3 = _sv["ratio"] if _sv else None
+    # 沪深300 PE 基准：取估值缓存里任一条的 mkt_pe（同一来源、同一日口径）
+    _mkt_pe = None
+    try:
+        with io.open(os.path.join(ROOT, "data", "cache", "sector_val_by_sector.json"), encoding="utf-8") as _f:
+            _any = list(((json.load(_f) or {}).get("by_sector") or {}).values())
+        _mkt_pe = next((x.get("mkt_pe") for x in _any if x.get("mkt_pe")), None)
+    except Exception:
+        _mkt_pe = None
+    if v3 is None:
+        # 回退：申万面板 pe_ttm ÷ 沪深300 PE（同一来源口径，标注清楚）
+        _sec_pe = None
+        try:
+            _fp = os.path.join(ROOT, "data", "sw", "daily", f"{as_of}.json")
+            _d = json.load(io.open(_fp, encoding="utf-8"))
+            for _r in (_d.get("sectors") or []):
+                if _r.get("name") == sector:
+                    _sec_pe = _r.get("pe_ttm")
+                    break
+        except Exception:
+            _sec_pe = None
+        _mk = _mkt_pe
+        if _sec_pe and _mk:
+            v3 = _sec_pe / _mk
+            _sv = {"sec_pe": _sec_pe, "mkt_pe": _mk, "ratio": v3, "period": as_of}
     if v3 is not None:
         word = "偏贵" if v3 > 1 else ("偏便宜" if v3 < 1 else "不变")
         _rd_data.update({"ratio": v3, "sec_pe": _sv["sec_pe"]})
+        _tagname = tag_of("SECTOR_VAL") if _has_own_index else "C 类·申万二级指数 pe_ttm ÷ 沪深300 PE，未对账"
         rings[2].add(f"{word}（{_sv.get('period')}）",
                      f"板块 PE {_sv['sec_pe']:.2f} ÷ 沪深300 PE {_sv['mkt_pe']:.2f} = {v3:.2f}×（基准：沪深300）",
-                     "只说明相对倍数，不说明是否会回归；差值与分位归比价层", tag_of("SECTOR_VAL"))
+                     "只说明相对倍数，不说明是否会回归；差值与分位归比价层", _tagname)
     else:
         rings[2].add("不可读（—）",
-                     f"无源：{sector} 未在 data/sector_index_map.json 映射到中证行业指数，板块 PE 无法计算"
+                     f"无源：{sector} 既无中证行业指数映射，申万面板也未提供 pe_ttm"
                      + ("（一级行业需选具体二级板块）" if len(sw_list) > 1 else ""),
                      "该环无证据")
+
     # C4 杠杆与资金池：用深市个股两融 × 申万成分 汇总（仅深市部分）
     mbal, mn, mday, mprev, mprev_d = (None, 0, None, None, None)
     if sw_list:
@@ -1541,6 +1571,13 @@ def build_sector(policy, sector=None, replay=None):
     _ev = sector_events_section(as_of, sector)
     if _ev:
         body += "\n" + "\n".join(_ev)
+    else:
+        # R12：板块层同样必须出事件段。该板块无专属事件时，回退到市场层日历并注明，
+        # 不允许"什么都没显示"（V2.99 违例：板块漏事件卡）。
+        _mk = events_section(as_of)
+        if _mk:
+            body += ("\n\n—— 事件（该板块无专属事件，以下为市场层日历，同一份）——\n"
+                     + "\n".join(_mk))
     body += f"\n\n链条完整性：{_cl}"
     body += f"\n本次 {_tot} 条证据，{_ok} 条有值，{len(_broken)} 处断点" + (
         f"：{'、'.join(_broken)}；断点处请勿跨环推断。" if _broken else "；六环齐全。")
@@ -1592,8 +1629,9 @@ def main():
     else:
         as_of, body = build(args.policy, args.include_events, replay=args.as_of)
         head = f"as-of {as_of}（最新交易日；行内 * 表示该行数据期早于 as-of）"
-    body += fresh_block(as_of, "板块" if args.layer == "sector" else "市场")
-    body += lowfreq_note(as_of, "板块" if args.layer == "sector" else "市场")
+    if args.layer != "sector":
+        body += fresh_block(as_of, "市场")
+        body += lowfreq_note(as_of, "市场")
     text = f"{head}\n{body}\n"
 
     reg = {}

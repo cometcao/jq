@@ -790,6 +790,53 @@ def unit_lowfreq_available_note():
     ck("说明里写明月份与原因", ("月报" in note) and ("2026-09" in note or "2026-10" in note), note[:120])
 
 
+def unit_sector_c3_fallback():
+    """无中证指数映射的板块也必须能出 C3：用申万面板 pe_ttm ÷ 沪深300 PE（V2.149.0）。"""
+    import glob as _g, re as _re
+    fps = _g.glob(os.path.join(ROOT, "reports", "*-sector-航海装备Ⅱ-state.md"))
+    ck("船舶板块页存在", bool(fps), str(len(fps)))
+    if not fps:
+        return
+    t = io.open(sorted(fps)[-1], encoding="utf-8").read()
+    m = _re.search(r"C3 (偏贵|偏便宜|不变)", t)
+    ck("C3 可读（不再因缺映射而不可读）", bool(m), (m.group(0) if m else "C3 不可读"))
+    ck("C3 注明口径来源", "申万二级指数 pe_ttm" in t or "SECTOR_VAL" in t)
+    ck("C3 给出倍数", bool(_re.search(r"= \d\.\d+×", t)))
+
+
+def unit_sector_asof_from_panel():
+    """板块页 as-of 必须等于最新申万面板日期（与 C6 指数行情同源）。"""
+    import glob as _g, re as _re
+    panels = sorted(_g.glob(os.path.join(ROOT, "data", "sw", "daily", "*.json")))
+    day = os.path.basename(panels[-1])[:10]
+    fps = _g.glob(os.path.join(ROOT, "reports", "*-sector-航海装备Ⅱ-state.md"))
+    if not fps:
+        return
+    t = io.open(sorted(fps)[-1], encoding="utf-8").read()
+    ck(f"板块页 as-of = 面板日 {day}", f"as-of {day}" in t, t[:60])
+    ck("板块页不再套用市场层的同频滞后表", "同频滞后" not in t)
+
+
+def unit_sector_events_present():
+    """R12：板块页必须含事件段；无专属事件时回退市场层日历并注明（V2.149.0）。"""
+    import glob as _g
+    import glob as _gg
+    days = sorted({os.path.basename(f)[:10] for f in _gg.glob(os.path.join(ROOT, "reports", "*-sector-*-state.md"))})
+    day = days[-1] if days else ""
+    fps = _gg.glob(os.path.join(ROOT, "reports", f"{day}-sector-*-state.md"))
+    ck("存在当日板块页", bool(fps), f"{day} {len(fps)} 个")
+    miss = []
+    for f in fps:
+        t = io.open(f, encoding="utf-8").read()
+        if not (("板块事件（" in t) or ("—— 事件（" in t)):
+            miss.append(os.path.basename(f))
+    ck("当日每个板块页都含事件段", not miss, str(miss[:3]))
+    one = io.open(sorted(fps)[0], encoding="utf-8").read() if fps else ""
+    ck("事件段写明 horizon", "horizon=" in one, one[-160:][:60])
+    if "市场层日历" in one:
+        ck("回退时注明是市场层日历", "该板块无专属事件" in one)
+
+
 def main():
     verbose = "-v" in sys.argv
     for fn in (unit_card_fmt, unit_card_delta, unit_card_pos_spark, unit_events_info_level,
@@ -799,7 +846,7 @@ def main():
                unit_turnover_provider, unit_tsf_caliber, unit_event_links,
                unit_sector_c2_fresh, unit_prev_period_correct, unit_no_old_turnover_name, unit_card_series_units,
                unit_network_fallback, unit_time_edges, unit_event_rules,
-               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note):
+               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present):
         try:
             fn()
         except Exception as e:
