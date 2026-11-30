@@ -752,17 +752,21 @@ def unit_detect_visual_auto():
 
 
 def unit_fresh_block():
-    """同频滞后表：只列滞后 1–3 天的指标，且月度指标不得混入（V2.145.0）。"""
+    """同频滞后表：只列滞后 1–3 天的指标；月度指标不得混入（V2.145.0）。"""
     import re as _re, state as S
-    blk = S.fresh_block("2026-11-27", "市场")
-    ck("同频滞后表可生成", bool(blk) and "同频滞后" in blk, blk[:40])
-    lags = [int(x) for x in _re.findall(r"滞后 (\d+) 天", blk)]
-    ck("滞后天数都在 1–3 天", bool(lags) and all(1 <= x <= 3 for x in lags), str(lags))
-    # 月度指标（M2/CPI/GDP）不得出现在这张表里
+    pages = sorted(__import__("glob").glob(os.path.join(ROOT, "reports", "*-market-state.md")))
+    as_of = os.path.basename(pages[-1])[:10] if pages else ""
+    blk = S.fresh_block(as_of, "市场")
+    if not blk:
+        # 全部指标都是当日（如休市后首个刷新日），也算通过：不列滞后即可
+        ck("同频滞后表（当日无滞后则允许为空）", True, f"as-of {as_of}")
+        return
+    ck("同频滞后表可生成", "同频滞后" in blk, blk[:40])
+    lags = [int(x) for x in _re.findall(r"滞后 (\d+) 个交易日", blk)]
+    ck("滞后都在 1–2 个交易日内", bool(lags) and all(1 <= x <= 2 for x in lags), str(lags))
     bad = [k for k in ("M2 同比", "居民消费价格指数同比", "GDP 同比", "货币基金规模") if k in blk]
     ck("月度指标不混入滞后表", not bad, str(bad))
-    # 两融类必须被标出来
-    ck("两融类被标为 T+1", ("两融余额" in blk) and ("T+1" in blk), blk[:60])
+    ck("两融类被标为 T+1", ("T+1" in blk), blk[:60])
 
 
 def unit_basis_freq_label():

@@ -259,6 +259,16 @@ def card_rows():
     return out
 
 
+def _trade_days():
+    """已知交易日集合（来自申万日面板文件名）——用于把"自然日滞后"换成"交易日滞后"。"""
+    ds = set()
+    for f in glob.glob(os.path.join(ROOT, "data", "sw", "daily", "*.json")):
+        ds.add(os.path.basename(f)[:10])
+    for f in glob.glob(os.path.join(ROOT, "reports", "*-market-state.md")):
+        ds.add(os.path.basename(f)[:10])
+    return ds
+
+
 def lowfreq_note(as_of, layer="市场"):
     """低频指标滞后说明：月频/季频指标落后 ≥2 个月时，写清"官方数据还没发布"。
 
@@ -337,17 +347,21 @@ def fresh_block(as_of, layer="市场"):
             latest[iid] = per
     rows = []
     for iid, per in latest.items():
-        lag = (d1 - _dt.date.fromisoformat(per)).days
-        if not (0 < lag <= 3):
+        days = (d1 - _dt.date.fromisoformat(per)).days
+        if not (0 < days <= 5):
             continue
-        # 只需"滞后 1–3 天"即视为同频滞后：月度/季度指标天然滞后数十天，进不来
+        # 交易日差（跨周末不虚增）：11-27 的数据在 11-30（周一）看，仍是 T+1
+        td = [x for x in _trade_days() if per < x <= as_of]
+        lag = len(td) if td else days
+        if not (0 < lag <= 2):
+            continue
         rows.append((lag, id_label(iid).split("（")[0], per))
     if not rows:
         return ""
     rows.sort(key=lambda x: (-x[0], x[1]))
     out = "\n**同频滞后（为什么对比的是更早一天）**\n"
     for lag, nm, per in rows[:6]:
-        out += f"- {nm}：最新期 {per}，滞后 {lag} 天（T+{lag} 披露）\n"
+        out += f"- {nm}：最新期 {per}，滞后 {lag} 个交易日（T+{lag} 披露）\n"
     return out
 
 

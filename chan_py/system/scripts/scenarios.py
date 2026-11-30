@@ -11,6 +11,7 @@
 import argparse
 import datetime as dt
 import glob
+import shutil
 import io
 import json
 import os
@@ -207,6 +208,30 @@ def validate(rec):
     return errs
 
 
+def _prune_orphans(as_of, calendar_events):
+    """删掉对应事件已不在当日日历里的分支记录（移到归档目录，不硬删）。"""
+    arch = os.path.join(ROOT, "data", "events-archive", "orphan-scenario")
+    os.makedirs(arch, exist_ok=True)
+    moved = []
+    for fp in glob.glob(os.path.join(ROOT, "data", "events", "scenario-*.json")):
+        try:
+            r = json.load(io.open(fp, encoding="utf-8"))
+        except Exception:
+            continue
+        day = (r.get("event_summary") or "")[:10]
+        if day >= as_of:
+            continue          # 未来事件，保留
+        keep = False
+        for e in calendar_events:
+            if e.get("event_date") == day and (e.get("scope") or "")[:10] and (e.get("scope") or "")[:10] in (r.get("event_summary") or ""):
+                keep = True
+                break
+        if not keep:
+            shutil.move(fp, os.path.join(arch, os.path.basename(fp)))
+            moved.append(os.path.basename(fp))
+    return moved
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--as-of", default="")
@@ -227,6 +252,9 @@ def main():
             return 2
         as_of = os.path.basename(fs[-1])[len("calendar-"):-len(".json")]
     cal = json.load(io.open(os.path.join(OUT, f"calendar-{as_of}.json"), encoding="utf-8"))
+    _mv = _prune_orphans(as_of, cal.get("events") or [])
+    if _mv:
+        print(f"已归档孤儿分支 {len(_mv)} 份（对应事件已不在当日日历）")
     # 只有「数据发布」有"公布值 vs 前值"三分支；解禁/新股/央行操作/会议硬套会张冠李戴
     fut = [e for e in cal["events"]
            if e.get("event_status") == "未来预定" and e.get("event_type") == "数据发布"]
