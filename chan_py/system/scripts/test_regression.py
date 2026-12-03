@@ -521,7 +521,22 @@ def t32():
             if best is None or (r.get("data_period") or "") > (best.get("data_period") or ""):
                 best = r
         return best.get("base_value")
-    b, c = base("MKT_MARGIN_BAL"), base("MKT_MARGIN_COLLATERAL")
+    def hist_base(iid):
+        fp = os.path.join(ROOT, "data", "history", iid + ".jsonl")
+        if not os.path.exists(fp):
+            return None
+        best = None
+        for line in io.open(fp, encoding="utf-8").read().splitlines():
+            if not line.strip():
+                continue
+            r = _j.loads(line)
+            if r.get("data_period") and (best is None or r["data_period"] > best[0]):
+                best = (r["data_period"], r.get("base_value", r.get("value")))
+        return best[1] if best else None
+
+    # 与比价层同源：优先 history 实数（facts 文本可能取整）
+    b = hist_base("MKT_MARGIN_BAL") or base("MKT_MARGIN_BAL")
+    c = hist_base("MKT_MARGIN_COLLATERAL") or base("MKT_MARGIN_COLLATERAL")
     if b and c:
         ratio = round(b / c * 100, 2)
         # 与当日卡片上的关系量对比（同源校验），不再硬编码某一交易日的数值

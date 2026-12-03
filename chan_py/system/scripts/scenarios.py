@@ -61,10 +61,35 @@ PREV_INDICATOR = [("消费价格", "MKT_CPI_YOY"), ("生产者价格", "MKT_PPI_
 
 
 def prev_of(title):
-    """取该事件对应指标的上一期值（用于分支排序）。取不到返回 None。"""
+    """取该事件对应指标的上一期值（用于分支排序与文本数字）。取不到返回 None。
+
+    优先用 history（存源实数、且一定带期次）；facts 可能缺失（源停更时不落盘），
+    退回 facts 的文本值。两者都没有 → None，调用方据此**不生成**分支记录。
+    """
     iid = next((v for k, v in PREV_INDICATOR if k in title), None)
     if not iid:
         return None
+    hp = os.path.join(ROOT, "data", "history", f"{iid}.jsonl")
+    if os.path.exists(hp):
+        rows = []
+        for line in io.open(hp, encoding="utf-8").read().splitlines():
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            if r.get("data_period") and isinstance(r.get("value"), (int, float)):
+                rows.append(r)
+        if rows:
+            rows.sort(key=lambda r: r["data_period"])
+            r = rows[-1]
+            v = r.get("base_value", r["value"])
+            return {"indicator_id": iid,
+                    "value": f"{v:g}",
+                    "data_period": r["data_period"][:10],
+                    "source_link": "https://www.stats.gov.cn/sj/zxfb/",
+                    "observation_time": r.get("observed_at") or r.get("source") or "history"}
     fs = sorted(glob.glob(os.path.join(ROOT, "data", "facts", "*", iid + ".json")))
     if not fs:
         return None
@@ -259,8 +284,14 @@ def main():
     fut = [e for e in cal["events"]
            if e.get("event_status") == "未来预定" and e.get("event_type") == "数据发布"]
 
-    made = bad = 0
+    made = bad = skipped = 0
     for ev in fut:
+        if prev_of(ev.get("scope") or "") is None:
+            # 该事件对应指标没有可用前值（如房地产开发：国房景气指数官方停更）
+            # → 不生成分支记录，避免出现"受影响指标是借来的、分支无数值"的假枚举。
+            skipped += 1
+            print(f"· 跳过（前值不可得）：{ev.get('event_date')} {(ev.get('scope') or '')[:28]}")
+            continue
         rec = build_record(ev)
         errs = validate(rec)
         if errs:

@@ -62,6 +62,30 @@ def num(s):
 SCALE_HINT = {"万亿": 10000.0, "亿": 1.0, "万": 1.0}
 
 
+def hist_base(iid, period):
+    """同一数据期的精确值：优先取 history 的 base_value。
+
+    facts 的 base_value 是从"数值"文本二次换算来的（如「6.83 万亿」→ 68300），
+    文本只有两位小数时会丢精度；history 里保存的是源的精确实数（68339.6）。
+    比价用精确值，才能与 history 口径一致（2026-12-03 实测差 0.02pp）。
+    """
+    fp = os.path.join(ROOT, "data", "history", f"{iid}.jsonl")
+    if not os.path.exists(fp):
+        return None
+    for line in io.open(fp, encoding="utf-8").read().splitlines():
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except Exception:
+            continue
+        if (r.get("data_period") or "")[:10] != (period or "")[:10]:
+            continue
+        v = r.get("base_value")
+        return v if isinstance(v, (int, float)) else None
+    return None
+
+
 def base_of(rec):
     """取 facts 里已归一的基础值（金额统一到亿元）；没有则返回 None。
 
@@ -134,6 +158,14 @@ def anchored(facts, reg, left, right, op, args):
 
     lp = base_of(lrec)
     rp = base_of(rrec) if rrec else None
+    # 同期更精确值优先（history 存源实数；facts 可能被文本取整）
+    _lb = hist_base(left, lrec.get("data_period"))
+    if _lb is not None:
+        lp = _lb
+    if rrec:
+        _rb = hist_base(right, rrec.get("data_period"))
+        if _rb is not None:
+            rp = _rb
     if lp is None:
         lp, lu = num_scaled(lrec["current_state"]["数值"])
     else:

@@ -215,6 +215,33 @@ def spark_svg(vals):
     return d, pts[-1], lo, hi
 
 
+def _rev_suffix(iid, period):
+    """本期值发生过修订时给一个小标记（只标变化次数，不改任何数值）。"""
+    if not iid:
+        return ""
+    d = os.path.join(ROOT, "data", "revisions", iid)
+    if not os.path.isdir(d):
+        return ""
+    fp = os.path.join(d, f"{(period or '')[:10]}.jsonl")
+    if not os.path.exists(fp):
+        return ""
+    vals = []
+    for line in io.open(fp, encoding="utf-8").read().splitlines():
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except Exception:
+            continue
+        m = re.search(r"[-+]?\d+(?:\.\d+)?", str(r.get("value")).replace(",", ""))
+        if m:
+            vals.append(float(m.group(0)))
+    if len(vals) < 2:
+        return ""
+    n = sum(1 for a, b in zip(vals, vals[1:]) if abs(a - b) > max(abs(a) * 1e-9, 1e-9))
+    return f" ·修订{n}" if n else ""
+
+
 def basis_of(iid, period):
     """R1.3：基准 = 该指标自己的上期（MM-DD），并写明"上期的口径"。
 
@@ -436,7 +463,7 @@ def build_market():
         dtxt, dcls, _ = delta(cur, prev, kind)
         html.append(
             f'<div class="rn">{ring}</div><div class="nm">{label} <b>{fmt(cur, kind, iid)}</b></div>'
-            f'<div class="dcol"><span class="{dcls}">{dtxt}</span><div class="bs">{basis_of(iid, s[-1]["data_period"])}</div></div>'
+            f'<div class="dcol"><span class="{dcls}">{dtxt}</span><div class="bs">{basis_of(iid, s[-1]["data_period"])}{_rev_suffix(iid, s[-1]["data_period"])}</div></div>'
             f'<div class="pos">{cell_visual(vals, iid)}</div>{cell_spark(vals, freq, iid)}')
 
     def rel_rows(ring):
@@ -498,7 +525,7 @@ def build_market():
         cur = r["value"]
         prev = r.get("prev")
         dtxt, dcls, _ = delta(cur, prev, kind)
-        basis = basis_of(iid, None) if r.get("prev_period") else "无上期"
+        basis = (basis_of(iid, None) if r.get("prev_period") else "无上期") + _rev_suffix(iid, r.get("period"))
         html.append(
             f'<div class="rn">{ring}</div><div class="nm">{label} <b>{fmt(cur, kind, iid)}</b></div>'
             f'<div class="dcol"><span class="{dcls}">{dtxt}</span><div class="bs">{basis}</div></div>'
@@ -601,14 +628,19 @@ def rings_of_event(e, scen):
     sc = e.get("scope") or ""
     for kw, r in (EVENT_RINGS.get("_keyword") or {}).items():
         if kw and kw in sc:
-            return set(r.get("rings") or []), (r.get("rule") or "")
+            _rr = r.get("rings")
+            return (set(_rr) if isinstance(_rr, list) else set()), (r.get("rule") or "")
     # 2) 事件类型层
     for key in (e.get("category") or "", e.get("event_type") or ""):
         if not key:
             continue
         r = EVENT_RINGS.get(key)
         if r:
-            return set(r.get("rings") or []), (r.get("rule") or "")
+            _rr = r.get("rings")
+            # "dynamic" 表示"由分支决定"：无分支记录时不能把字符串当集合拆成字母（2026-12-03 事故）
+            if not isinstance(_rr, list):
+                return set(), ("该事件当前无分支记录" if _rr == "dynamic" else (r.get("rule") or ""))
+            return set(_rr), (r.get("rule") or "")
     return set(), "未登记归属（按不映射处理）"
 
 

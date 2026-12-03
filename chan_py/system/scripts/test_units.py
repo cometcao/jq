@@ -952,6 +952,152 @@ def unit_facts_value_and_overwrite():
             os.remove(fp)
 
 
+def unit_crosslayer_truth():
+    """跨层口径一致：比价关系量可用 history 重算；板块份额分母 = 市场层成交额（V2.153.0）。"""
+    import json as _j, glob as _g, re as _re
+    import state as S
+    st = load(os.path.join(ROOT, "reports", "state-market.json"), {}) or {}
+    rel = st.get("relations_by_ring") or {}
+    ck("relations_by_ring 非空", bool(rel), str(list(rel)))
+
+    def hb(iid, period):
+        fp = os.path.join(ROOT, "data", "history", iid + ".jsonl")
+        if not os.path.exists(fp):
+            return None
+        for line in io.open(fp, encoding="utf-8").read().splitlines():
+            if not line.strip():
+                continue
+            r = _j.loads(line)
+            if (r.get("data_period") or "")[:10] == (period or ""):
+                return r.get("base_value")
+        return None
+
+    bad = []
+    for ring, items in rel.items():
+        for it in items or []:
+            m = _re.match(r"^(\w+)\s*([−÷])\s*(\w+)$", it.get("operand_order") or "")
+            if not m:
+                continue
+            a, op, b = m.groups()
+            va, vb = hb(a, it.get("period")), hb(b, it.get("period"))
+            if va is None or vb is None:
+                continue
+            calc = (va / vb * 100) if op == "÷" else (va - vb)
+            shown = float(_re.sub(r"[^\d.\-+]", "", str(it.get("value"))))
+            if abs(shown - calc) > 0.011:
+                bad.append(f"{ring} {a}{op}{b}: {shown} vs {calc:.2f}")
+    ck("比价关系量可用 history 重算", not bad, str(bad[:2]))
+
+    turn = next((r["value"] for r in (st.get("card_rows") or []) if r.get("indicator_id") == "MKT_TURNOVER"), None)
+    ck("市场层成交额存在（份额分母）", bool(turn), str(turn))
+    panels = sorted(_g.glob(os.path.join(ROOT, "data", "sw", "daily", "*.json")))
+    panel = load(panels[-1], {}) or {}
+    day = panel.get("date")
+    amt = {x.get("name"): (x.get("amount") or 0) for x in (panel.get("sectors") or [])}
+    bad2 = []
+    for fp in _g.glob(os.path.join(ROOT, "reports", f"{day}-sector-*-state.md")):
+        nm = os.path.basename(fp)[len(f"{day}-sector-"):-len("-state.md")]
+        m = _re.search(r"占全市场 ([\d.]+)%", io.open(fp, encoding="utf-8").read())
+        if not m:
+            continue
+        tot = sum(amt.get(x.get("name")) or 0 for x in S._sw_sectors_of(nm))
+        calc = tot / turn * 100
+        if abs(float(m.group(1)) - calc) > 0.02:
+            bad2.append(f"{nm}: {m.group(1)} vs {calc:.2f}")
+    ck("板块份额分母与市场层同源", not bad2, str(bad2[:2]))
+
+
+def unit_scenario_prev_numeric():
+    """事件分支的前值必须可核：每份场景都要有 prev_value，且等于该指标历史值（V2.154.0）。"""
+    import re as _re, json as _j, glob as _g
+    files = _g.glob(os.path.join(ROOT, "data", "events", "scenario-*.json"))
+    ck("存在分支记录", bool(files), str(len(files)))
+    miss, mismatch = [], []
+    for fp in files:
+        d = _j.load(io.open(fp, encoding="utf-8"))
+        pv = d.get("prev_value") or {}
+        iid, dp = pv.get("indicator_id"), (pv.get("data_period") or "")[:10]
+        if not iid or not dp:
+            miss.append(os.path.basename(fp)); continue
+        hp = os.path.join(ROOT, "data", "history", iid + ".jsonl")
+        act = None
+        if os.path.exists(hp):
+            for line in io.open(hp, encoding="utf-8").read().splitlines():
+                if not line.strip():
+                    continue
+                r = _j.loads(line)
+                if (r.get("data_period") or "")[:10] == dp:
+                    act = r.get("base_value", r.get("value"))
+        try:
+            claimed = float(_re.sub(r"[^\d.\-+]", "", str(pv.get("value"))))
+        except Exception:
+            claimed = None
+        if act is None or claimed is None or abs(act - claimed) > max(abs(act) * 0.001, 0.011):
+            mismatch.append(f"{os.path.basename(fp)}: {claimed} vs {act}")
+    ck("每份场景都有 prev_value", not miss, str(miss[:2]))
+    ck("prev_value 等于指标历史值", not mismatch, str(mismatch[:2]))
+
+
+def unit_scenario_no_pv_skipped():
+    """取不到前值的数据发布事件，不得生成分支记录（避免假枚举）。"""
+    import json as _j, glob as _g
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import scenarios as S
+    ck("房地产开发无可用前值", S.prev_of("房地产开发和销售情况月度报告") is None)
+    files = _g.glob(os.path.join(ROOT, "data", "events", "scenario-*.json"))
+    bad = []
+    for fp in files:
+        d = _j.load(io.open(fp, encoding="utf-8"))
+        if "房地产开发" in (d.get("event_summary") or ""):
+            bad.append(os.path.basename(fp))
+    ck("无前值事件不生成分支", not bad, str(bad))
+
+
+def unit_affected_line_nonempty():
+    """受影响环节行不得为空；rings_of_event 不得把 "dynamic" 字符串拆成字母集（V2.154.0）。"""
+    import re as _re, card as C
+    hit, rule = C.rings_of_event({"event_type": "数据发布", "scope": "房地产开发和销售情况月度报告"}, None)
+    ck("无分支的数据发布事件不返回伪环", hit == set(), str(hit))
+    ck("并给出原因", "无分支" in (rule or "") or "不映射" in (rule or ""), rule)
+    h = io.open(os.path.join(ROOT, "reports", "card-events.html"), encoding="utf-8").read()
+    rows = _re.findall(r'<div class="rt">([^<]*)</div>', h)
+    empt = [x for x in rows if len(x.strip()) <= 8]
+    ck("受影响环节行非空", not empt, str(empt[:3]))
+    ck("每个事件格都有受影响环节行", len(rows) >= h.count("class='chip'") , f"{len(rows)} vs {h.count(chr(39)+'chip'+chr(39))}")
+
+
+def unit_sector_coverage_and_revisions():
+    """板块 C4 必须写明覆盖只数；修订链能用文本值解析出变化次数（V2.155.0）。"""
+    import re as _re, json as _j, glob as _g
+    import state as S
+    # 1) 板块 C4 覆盖率
+    t = io.open(os.path.join(ROOT, "reports", "2026-12-03-sector-航海装备Ⅱ-state.md"), encoding="utf-8").read()
+    c4 = next((l for l in t.splitlines() if l.startswith("C4")), "")
+    ck("C4 有覆盖只数", bool(_re.search(r"覆盖 \d+/\d+ 只", c4)), c4[:80])
+    ck("C4 有可比口径", "可比口径" in c4, c4[:80])
+    # 2) 修订链：文本值也能解析
+    iid = "ZZ_TEST_REV"
+    d = os.path.join(ROOT, "data", "revisions", iid)
+    os.makedirs(d, exist_ok=True)
+    fp = os.path.join(d, "2026-12-01.jsonl")
+    try:
+        with io.open(fp, "w", encoding="utf-8") as f:
+            for seq, v in enumerate(["1.20%", "1.20%", "1.35%"]):
+                f.write(_j.dumps({"revision_seq": seq, "indicator_id": iid,
+                                  "data_period": "2026-12-01", "value": v}, ensure_ascii=False) + "\n")
+        ch = S.revision_changes(iid)
+        ck("文本值解析出修订", bool(ch) and ch[0][1] == 1, str(ch))
+        ck("首次→末次值可读", bool(ch) and ch[0][2] == "1.20%" and ch[0][3] == "1.35%", str(ch))
+    finally:
+        if os.path.exists(fp):
+            os.remove(fp)
+        if os.path.isdir(d) and not os.listdir(d):
+            os.rmdir(d)
+    # 3) 页面 meta 有修订链行
+    t2 = io.open(os.path.join(ROOT, "reports", "2026-12-03-market-state.md"), encoding="utf-8").read()
+    ck("市场页有修订链行", any("修订链" in l for l in t2.splitlines()))
+
+
 def main():
     verbose = "-v" in sys.argv
     for fn in (unit_card_fmt, unit_card_delta, unit_card_pos_spark, unit_events_info_level,
@@ -961,7 +1107,7 @@ def main():
                unit_turnover_provider, unit_tsf_caliber, unit_event_links,
                unit_sector_c2_fresh, unit_prev_period_correct, unit_no_old_turnover_name, unit_card_series_units,
                unit_network_fallback, unit_time_edges, unit_event_rules,
-               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite):
+               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions):
         try:
             fn()
         except Exception as e:

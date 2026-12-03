@@ -269,6 +269,206 @@ def check_sectors():
                     add("ERROR", "板块", f"{name} C2 份额用 {ds[0]} 的数据，落后 as-of {gap} 天")
 
 
+def _check_compare_recompute():
+    """比价层独立复算：relations_by_ring 的每条都必须能用 history 实数重算出来。
+
+    意义：状态行与比价行若来自不同分母/不同精度，会出现"一边说收缩、一边说变紧"的
+    自相矛盾结论（2026-12-03 实测融资÷担保物差 0.02pp：facts 文本取整 vs history 实数）。
+    """
+    st = load(os.path.join(ROOT, "reports", "state-market.json"), {}) or {}
+    rel = st.get("relations_by_ring") or {}
+    if not rel:
+        add("WARN", "比价", "state-market.json 无 relations_by_ring")
+        return
+    def hb(iid, period):
+        fp = os.path.join(ROOT, "data", "history", f"{iid}.jsonl")
+        if not os.path.exists(fp):
+            return None
+        for line in io.open(fp, encoding="utf-8").read().splitlines():
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            if (r.get("data_period") or "")[:10] == (period or ""):
+                v = r.get("base_value")
+                return v if isinstance(v, (int, float)) else None
+        return None
+    n = 0
+    for ring, items in rel.items():
+        for it in items or []:
+            order = it.get("operand_order") or ""
+            shown = str(it.get("value") or "")
+            per = it.get("period") or ""
+            m = re.match(r"^(\w+)\s*([−÷-])\s*(\w+)$", order)
+            if not m:
+                continue
+            a, op, b = m.group(1), m.group(2), m.group(3)
+            va, vb = hb(a, per), hb(b, per)
+            if va is None or vb is None:
+                continue
+            n += 1
+            if op == "÷":
+                calc, unit = va / vb * 100, "%"
+            else:
+                calc, unit = va - vb, "pp"
+            try:
+                got = float(re.sub(r"[^\d.\-+]", "", shown))
+            except Exception:
+                continue
+            if abs(got - calc) > 0.011:
+                add("ERROR", "比价", f"{ring} {a}{op}{b} 落盘 {shown} vs 复算 {calc:.2f}{unit}（{per}）")
+    add("INFO", "比价", f"独立复算 {n} 条关系量")
+
+
+def _check_sector_share():
+    """板块 C2 份额分母必须与市场层成交额同源，且能独立复算。"""
+    import state as S
+    st = load(os.path.join(ROOT, "reports", "state-market.json"), {}) or {}
+    turn = None
+    for r in (st.get("card_rows") or []):
+        if r.get("indicator_id") == "MKT_TURNOVER":
+            turn = r.get("value")
+    if not turn:
+        add("WARN", "板块", "市场层成交额缺失，无法复核板块份额分母")
+        return
+    panels = sorted(glob.glob(os.path.join(ROOT, "data", "sw", "daily", "*.json")))
+    if not panels:
+        return
+    panel = load(panels[-1], {}) or {}
+    day = panel.get("date") or os.path.basename(panels[-1])[:10]
+    amt = {x.get("name"): (x.get("amount") or 0) for x in (panel.get("sectors") or [])}
+    bad = 0
+    for fp in glob.glob(os.path.join(ROOT, "reports", f"{day}-sector-*-state.md")):
+        nm = os.path.basename(fp)[len(f"{day}-sector-"):-len("-state.md")]
+        t = io.open(fp, encoding="utf-8").read()
+        m = re.search(r"占全市场 ([\d.]+)%", t)
+        if not m:
+            continue
+        page = float(m.group(1))
+        members = [x.get("name") for x in S._sw_sectors_of(nm)]
+        total_amt = sum(amt.get(k) or 0 for k in members)
+        calc = total_amt / turn * 100
+        if abs(page - calc) > 0.02:
+            add("ERROR", "板块", f"{nm} C2 份额 落盘 {page}% vs 复算 {calc:.2f}%（分母=市场层成交额 {turn:.0f} 亿）")
+            bad += 1
+    add("INFO", "板块", f"份额分母复核 {day}：不一致 {bad} 个")
+
+
+def _check_scenario_semantics():
+    """事件分支的数值语义：分支里引用的"前值"必须等于该指标真实最新值。
+
+    意义：文本里写"制造业 PMI 从 49.40 上行"，如果 49.40 与最新公布值不符，
+    读者会基于错的前提理解整条分支——格式校验抓不到这种错（2026-12-03 新增）。
+    """
+    def hist_series(iid):
+        fp = os.path.join(ROOT, "data", "history", f"{iid}.jsonl")
+        out = {}
+        if not os.path.exists(fp):
+            return out
+        for line in io.open(fp, encoding="utf-8").read().splitlines():
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            dp = (r.get("data_period") or "")[:10]
+            v = r.get("base_value", r.get("value"))
+            if dp and isinstance(v, (int, float)):
+                out[dp] = v
+        return out
+
+    files = glob.glob(os.path.join(ROOT, "data", "events", "scenario-*.json"))
+    n = 0
+    for fp in files:
+        try:
+            d = json.load(io.open(fp, encoding="utf-8"))
+        except Exception:
+            continue
+        name = os.path.basename(fp)
+        pv = d.get("prev_value") or {}
+        iid, dp = pv.get("indicator_id"), (pv.get("data_period") or "")[:10]
+        if not iid or not dp:
+            add("ERROR", "事件", f"{name} 缺 prev_value（分支没有可核前值）")
+            continue
+        h = hist_series(iid)
+        actual = h.get(dp)
+        try:
+            claimed = float(re.sub(r"[^\d.\-+]", "", str(pv.get("value"))))
+        except Exception:
+            claimed = None
+        n += 1
+        if actual is None:
+            add("ERROR", "事件", f"{name} 前值期 {dp} 在 {iid} 历史中不存在")
+        elif claimed is not None and abs(actual - claimed) > max(abs(actual) * 0.001, 0.011):
+            add("ERROR", "事件", f"{name} 前值与历史不符：{iid}@{dp} 分支写 {claimed} / 历史 {actual}")
+        day = (d.get("event_summary") or "")[:10]
+        if day and dp >= day:
+            add("ERROR", "事件", f"{name} 前值期 {dp} 不早于事件日 {day}")
+        for o in d.get("possible_outcomes") or []:
+            note = o.get("impact_note") or ""
+            m = re.search(r"从\s*([-\d.]+)%?\s*(?:上行|下行|维持)", note) or \
+                re.search(r"维持\s*([-\d.]+)%?", note)
+            if m and claimed is not None:
+                t = float(m.group(1))
+                if abs(t - claimed) > max(abs(claimed) * 0.001, 0.011):
+                    add("ERROR", "事件", f"{name} 分支文本数字 {t} ≠ 前值 {claimed}（{o.get('observable_flag')}）")
+            if not (o.get("affected_indicators") or []):
+                add("ERROR", "事件", f"{name} 分支缺受影响指标")
+    add("INFO", "事件", f"分支前值可核 {n}/{len(files)} 份")
+
+
+def _check_revision_chain():
+    """history 的变更必须留下修订记录：末次修订值 ≠ history 值 → ERROR。
+
+    意义：V2.152.0 修过"回补覆盖权威值"，但如果只修写入而不查结果，
+    下一次仍可能悄悄改掉某个数。这条把"改过必须有记录"变成硬约束。
+    """
+    import re as _re
+    n = 0
+    for d in sorted(glob.glob(os.path.join(ROOT, "data", "revisions", "*"))):
+        iid = os.path.basename(d)
+        hp = os.path.join(ROOT, "data", "history", f"{iid}.jsonl")
+        if not os.path.exists(hp):
+            continue
+        h = {}
+        for line in io.open(hp, encoding="utf-8").read().splitlines():
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            dp = (r.get("data_period") or "")[:10]
+            v = r.get("base_value", r.get("value"))
+            if dp and isinstance(v, (int, float)):
+                h[dp] = v
+        for fp in glob.glob(os.path.join(d, "*.jsonl")):
+            per = os.path.basename(fp)[:-6]
+            if per not in h:
+                continue
+            last = None
+            for line in io.open(fp, encoding="utf-8").read().splitlines():
+                if not line.strip():
+                    continue
+                r = json.loads(line)
+                txt = str(r.get("value")).replace(",", "")
+                m = _re.search(r"[-+]?\d+(?:\.\d+)?", txt)
+                if not m:
+                    continue
+                _v = float(m.group(0))
+                # 修订记录里存的是原单位文本（"6.83 万亿"），history 存的是亿元基数：
+                # 含"万亿"要 ×10000 才能比（否则 6.83 vs 68340 全被误判为"改过没记录"）
+                if "万亿" in txt:
+                    _v *= 10000.0
+                last = _v
+            if last is None:
+                continue
+            n += 1
+            if abs(last - h[per]) > max(abs(h[per]) * 0.002, 0.02):
+                add("ERROR", "修订", f"{iid}@{per} 末次修订值 {last} ≠ history {h[per]}（改过但没记录）")
+    add("INFO", "修订", f"修订链核对 {n} 个期次")
+
+
 def check_events():
     cals = sorted(glob.glob(os.path.join(ROOT, "data", "events", "calendar-*.json")))
     if not cals:
@@ -441,6 +641,10 @@ def main():
     check_docs()
     for iid, dp, v in _untraceable_history():
         add("WARN", "溯源", f"history 行无审计溯源 {iid} {dp}={v}（既无 facts 也无 revisions）")
+    _check_revision_chain()
+    _check_scenario_semantics()
+    _check_compare_recompute()
+    _check_sector_share()
     _div = _facts_history_divergence()
     for iid, dp, hv, fv in _div:
         add("ERROR", "三角", f"facts 与 history 同日不一致 {iid} {dp}：history {hv} vs facts {fv}")
