@@ -58,7 +58,7 @@ OFFICIAL_DIR = os.path.join(ROOT, "data", "official")
 MIN_INTERVAL = 1.2
 TTL_HOURS = {"日": 6, "周": 24, "月": 72, "季": 168, "不定期": 24}
 # 新鲜度闸门：数据期距今天超过 N 天则判「疑似截断/过旧」，换下一个源
-LAG_DAYS = {"日": 10, "周": 30, "月": 60, "季": 200, "不定期": 400}
+LAG_DAYS = {"日": 10, "周": 30, "月": 75, "季": 200, "不定期": 400}
 
 _last_call = {}
 
@@ -142,6 +142,12 @@ def norm_period(raw):
     d = re.search(r"(\d{4})\D+(\d{1,2})\D+(\d{1,2})", s)
     if d:
         day = int(d.group(3))
+    # 守卫：月份/日必须合法。此前对 "2022--0-01" 这类脏输入会产出 "2022-00-01"，
+    # 混进序列后按字符串排序会插到最前面，污染分位计算（2026-12-03 事故）。
+    if not (1 <= mo <= 12):
+        raise ValueError(f"期次月份非法：{raw!r}")
+    if not (1 <= day <= 31):
+        day = 1
     return f"{y}-{mo:02d}-{day:02d}"
 
 
@@ -687,7 +693,8 @@ def p_sector_inst(_df=None):
     codes = set(str(x).zfill(6) for x in cons["成分券代码"].tolist())
     cons_date = str(cons["日期"].iloc[0]) if "日期" in cons.columns else _latest_trade_day()
     end = _ymd(None)
-    start = str(int(end) - 7)
+    _d0 = dt.date(int(end[:4]), int(end[4:6]), int(end[6:8])) - dt.timedelta(days=7)
+    start = _d0.strftime("%Y%m%d")
     lhb = ak.stock_lhb_jgmmtj_em(start_date=start, end_date=end)
     col = find_col(lhb, "机构买入净额")
     sub = lhb[lhb["代码"].astype(str).str.zfill(6).isin(codes)]
@@ -1273,9 +1280,11 @@ def call_kwargs(spec, as_of):
     if spec["id"] == "INST_BLOCK_AMT":
         return {}                     # 市场统计：返回全历史
     if spec["id"] in ("INST_LHB_NET", "INST_BLOCK_PREM"):
+        # 原实现用 str(int("20261203") - 7) = "20261196"（非法日期）→ akshare 返回 None。
+        # 必须按「日期减 7 天」算。
         end = _ymd(as_of)
-        start = str(int(end[:8]) - 7)
-        return {"start_date": start, "end_date": end}
+        _d = dt.date(int(end[:4]), int(end[4:6]), int(end[6:8])) - dt.timedelta(days=7)
+        return {"start_date": _d.strftime("%Y%m%d"), "end_date": end}
     if spec["id"] == "MKT_DR007":
         return {"start_date": "20261001", "end_date": _ymd(as_of)}
     return {}
@@ -1464,8 +1473,48 @@ def record_skip(iid, reason, data_period=None, extra=None):
         day = dt.date.today().isoformat()
         rec = {"at": dt.datetime.now().isoformat(timespec="seconds"), "indicator_id": iid,
                "reason": reason, "data_period": data_period, "extra": extra or {}}
-        with io.open(os.path.join(SKIP_DIR, day + ".jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        _fp = os.path.join(SKIP_DIR, day + ".jsonl")
+        # 同一指标同日只保留最后一次：一天内多次重跑会产生重复条目，
+        # 会让元信息里的"今日跳过 N 条"虚高（2026-12-03 实测 24 条里 12 条是重复）。
+        _rows = []
+        if os.path.exists(_fp):
+            for _l in io.open(_fp, encoding="utf-8").read().splitlines():
+                if not _l.strip():
+                    continue
+                try:
+                    _r = json.loads(_l)
+                except Exception:
+                    continue
+                if _r.get("indicator_id") != iid:
+                    _rows.append(_r)
+        _rows.append(rec)
+        with io.open(_fp, "w", encoding="utf-8") as f:
+            for _r in _rows:
+                f.write(json.dumps(_r, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def clear_skip(iid, day=None):
+    """指标当日后来抓成功了 → 把它的"跳过"登记删掉，避免元信息显示已解决的失败。"""
+    try:
+        day = day or dt.date.today().isoformat()
+        fp = os.path.join(SKIP_DIR, day + ".jsonl")
+        if not os.path.exists(fp):
+            return
+        rows = []
+        for l in io.open(fp, encoding="utf-8").read().splitlines():
+            if not l.strip():
+                continue
+            try:
+                r = json.loads(l)
+            except Exception:
+                continue
+            if r.get("indicator_id") != iid:
+                rows.append(r)
+        with io.open(fp, "w", encoding="utf-8") as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
     except Exception:
         pass
 
@@ -1605,14 +1654,20 @@ def main():
             _TH = {}
         lag = biz_days_between(rec.get("data_period"), args.as_of or dt.date.today().isoformat())
         ratio = (lag / FREQ_DAYS[spec["freq"]]) if (lag is not None and spec["freq"] in FREQ_DAYS) else None
-        if ratio is not None and ratio > _TH.get("stale_block", 3.0):
+        _block = _TH.get("stale_block", 3.0)
+        if spec["freq"] == "月":
+            # 月频发布本身可滞后 ~1.5 个月（如中基协月报），3.0×（≈63 交易日）
+            # 会把「官方还没发」误判成「数据截断」→ 月频放宽到 4.5×
+            _block = max(_block, 4.5)
+        if ratio is not None and ratio > _block:
             print(f"{spec['id']:<16}{'—':<16}{rec['data_period']:<12}{'不可读（超时效倍率）':<26}未落盘")
-            record_skip(spec["id"], f"超时效倍率 {ratio:.1f}×（>{_TH.get('stale_block', 3.0)}×）", rec.get("data_period"))
+            record_skip(spec["id"], f"超时效倍率 {ratio:.1f}×（>{_block}×）", rec.get("data_period"))
             miss += 1
             continue
         if ratio is not None and ratio > _TH.get("stale_warn", 2.0):
             rec["missing_type"] = "stale"
         if rec["data_period"]:
+            clear_skip(spec["id"])          # 抓成功 → 撤掉当日"跳过"登记
             write_json(os.path.join(FACT_DIR, rec["data_period"], f"{spec['id']}.json"), rec)
             append_revision(spec["id"], rec["data_period"],
                             (rec.get("current_state") or {}).get("数值"),

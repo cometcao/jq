@@ -45,7 +45,27 @@ def _dp_of(raw):
 
 
 def write_series(iid, rows, unit, note="", full=None):
-    """增量合并：已有数据期保留，新抓到的期补进去（full=True 才重写）。"""
+    """增量合并：已有数据期保留，新抓到的期补进去（full=True 才重写）。
+
+    守卫：期次必须是 YYYY-MM-DD、值必须是数字；否则拒写
+    （2026-12-03 事故：一行 {"data_period":"data_period"} 混进 jsonl，污染整条序列）。
+    """
+    import re as _re
+    _ok = []
+    for _r in rows:
+        if isinstance(_r, dict):
+            _p, _v = str(_r.get("data_period") or ""), _r.get("value")
+        elif isinstance(_r, (list, tuple)) and len(_r) >= 2:
+            _p, _v = str(_r[0] or ""), _r[1]
+        else:
+            continue
+        # 严格期次：月份 01–12、日 01–31（2026-13-01 这类必须拒写）
+        if not _re.match(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$", _p):
+            continue
+        if not isinstance(_v, (int, float)):
+            continue
+        _ok.append(_r)
+    rows = _ok
     os.makedirs(OUT, exist_ok=True)
     fp = os.path.join(OUT, iid + ".jsonl")
     seen = {}
@@ -59,7 +79,16 @@ def write_series(iid, rows, unit, note="", full=None):
                 continue
             if "data_period" in obj and obj.get("value") is not None:
                 seen[obj["data_period"]] = obj["value"]
-    for p, v in rows:
+    for _r in rows:
+        # 同时接受 (期次, 值) 元组与 {"data_period","value"} 字典。
+        # 2026-12-03 事故：写成 `for p, v in rows`，对字典迭代会解包成两个键名，
+        # 结果一行 {"data_period":"data_period","value":"value"} 混进序列，真实数据一条没写。
+        if isinstance(_r, dict):
+            p, v = _r.get("data_period"), _r.get("value")
+        elif isinstance(_r, (list, tuple)) and len(_r) >= 2:
+            p, v = _r[0], _r[1]
+        else:
+            continue
         if p and v is not None:
             seen[p] = v
     with io.open(fp, "w", encoding="utf-8") as f:
@@ -107,6 +136,29 @@ def backfill_dr007(months=2):
             rows.append((str(r["date"])[:10], float(r["FDR007"])))
         time.sleep(1)
     return write_series("MKT_DR007", sorted(rows), "%", "FDR007（DR007 定盘代理，日频）")
+
+
+def backfill_cgb(days=120):
+    """中债国债 10Y 历史回补（akshare bond_china_yield，曲线名=中债国债收益率曲线）。
+
+    用途：某天没跑刷新时，把缺口的交易日补上（2026-12-03 实测与逐日抓取值完全一致）。
+    """
+    import warnings
+    warnings.filterwarnings("ignore")
+    import akshare as ak
+    import datetime as dt
+    end = dt.date.today()
+    start = end - dt.timedelta(days=days)
+    df = ak.bond_china_yield(start_date=start.strftime("%Y%m%d"), end_date=end.strftime("%Y%m%d"))
+    if df is None or not len(df):
+        return 0
+    gz = df[df["曲线名称"] == "中债国债收益率曲线"][["日期", "10年"]].copy()
+    gz["日期"] = gz["日期"].astype(str).str[:10]
+    rows = [{"data_period": r["日期"], "value": float(r["10年"])}
+            for _, r in gz.iterrows() if str(r["10年"]) not in ("nan", "None")]
+    n = write_series("MKT_CGB10Y", rows, "%")
+    print(f"中债 10Y 历史回补：{len(rows)} 期（{rows[0]['data_period']} ~ {rows[-1]['data_period']}）")
+    return n
 
 
 def backfill_margin(n):

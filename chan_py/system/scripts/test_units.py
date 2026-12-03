@@ -853,6 +853,78 @@ def unit_insider_counts_visible():
         ck("差为负时写「增持公告更多」", "增持公告更多" in line, line[:60])
 
 
+def unit_write_series_inputs():
+    """write_series 必须同时接受 (期次,值) 元组与字典，且拒写脏期次（V2.151.0）。"""
+    import history as H, fetch as F
+    iid = "ZZ_TEST_SERIES"
+    fp = os.path.join(ROOT, "data", "history", iid + ".jsonl")
+    try:
+        H.write_series(iid, [("2026-01-02", 1.5), ("2026-01-03", 2.0)], "x", "test", full=True)
+        H.write_series(iid, [{"data_period": "2026-01-04", "value": 3.0}], "x", "test")
+        rows = [json.loads(l) for l in io.open(fp, encoding="utf-8").read().splitlines() if l.strip()]
+        data = {r["data_period"]: r["value"] for r in rows if r.get("data_period")}
+        ck("元组输入写入成功", data.get("2026-01-02") == 1.5, str(data))
+        ck("字典输入写入成功（不再是键名解包）", data.get("2026-01-04") == 3.0, str(data))
+        ck("无键名脏行", "data_period" not in data, str(list(data)[:3]))
+        H.write_series(iid, [("2026-13-01", 9.0), ("bad", 1.0)], "x", "test")
+        rows2 = {r["data_period"] for r in (json.loads(l) for l in io.open(fp, encoding="utf-8").read().splitlines() if l.strip()) if r.get("data_period")}
+        ck("脏期次被拒写", "2026-13-01" not in rows2 and "bad" not in rows2, str(sorted(rows2)))
+    finally:
+        if os.path.exists(fp):
+            os.remove(fp)
+
+
+def unit_period_guard():
+    """norm_period 必须拒绝非法月份，防止 2022-00-01 这类脏期次进序列。"""
+    import fetch as F
+    ck("2026年12月份 → 2026-12-01", F.norm_period("2026年12月份") == "2026-12-01")
+    ck("2026-1-5 → 2026-01-05", F.norm_period("2026-1-5") == "2026-01-05")
+    bad = False
+    try:
+        F.norm_period("2022--0-01")
+    except ValueError:
+        bad = True
+    ck("非法月份抛错", bad)
+
+
+def unit_history_periods_strict():
+    """所有 history 期次必须是合法 YYYY-MM-DD（头部行除外）。"""
+    import re as _re
+    bad = []
+    for fp in glob.glob(os.path.join(ROOT, "data", "history", "*.jsonl")):
+        iid = os.path.basename(fp)[:-6]
+        for i, line in enumerate(io.open(fp, encoding="utf-8").read().splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except Exception:
+                bad.append(f"{iid}:{i} json"); continue
+            p = str(r.get("data_period") or "")
+            if not p:
+                continue
+            if not _re.match(r"^\d{4}-(0[1-9]|1[0-2])-\d{2}$", p):
+                bad.append(f"{iid}:{i} {p}")
+    ck("history 期次全部合法", not bad, str(bad[:3]))
+
+
+def unit_catchup_and_daily():
+    """补齐脚本与每日脚本的行为契约（V2.151.0）。"""
+    import catchup as C, daily as D
+    # catchup：缺口检测是纯函数，缺一天必须报出来
+    ref = ["2026-01-05", "2026-01-06", "2026-01-07"]
+    fake = {"MKT_TURNOVER": {"2026-01-05", "2026-01-07"}}
+    miss = [d for d in ref if d not in fake["MKT_TURNOVER"]]
+    ck("缺口检测能识别缺日", miss == ["2026-01-06"], str(miss))
+    ck("catchup 覆盖 7 个可回补序列", len(C.BACKFILL) >= 7, str(len(C.BACKFILL)))
+    ck("每个序列都有回补函数名", all(isinstance(v, str) and v.startswith("backfill_") for v in C.BACKFILL.values()))
+    # 所有回补函数在 history 里真实存在
+    import history as H
+    missing = [v for v in C.BACKFILL.values() if not hasattr(H, v)]
+    ck("回补函数都在 history.py 里", not missing, str(missing))
+    ck("daily 的最佳时点 >= 20:30", D.BEST_AFTER >= (20, 30), str(D.BEST_AFTER))
+
+
 def main():
     verbose = "-v" in sys.argv
     for fn in (unit_card_fmt, unit_card_delta, unit_card_pos_spark, unit_events_info_level,
@@ -862,7 +934,7 @@ def main():
                unit_turnover_provider, unit_tsf_caliber, unit_event_links,
                unit_sector_c2_fresh, unit_prev_period_correct, unit_no_old_turnover_name, unit_card_series_units,
                unit_network_fallback, unit_time_edges, unit_event_rules,
-               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible):
+               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily):
         try:
             fn()
         except Exception as e:

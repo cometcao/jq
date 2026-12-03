@@ -69,6 +69,11 @@ def fetch_meta():
             "pb": _num(r["市净率"]),
             "div_yield": _num(r["静态股息率"]),
         })
+    if not rows:
+        # 2026-12-03 事故：上游返回空表时直接覆盖，导致 sectors.json 变成 0 条，
+        # 进而 parent/估值全丢、一级板块无法展开。空结果一律不覆盖。
+        print("⚠ 申万元数据返回 0 条（上游异常），保留原有 sectors.json 不覆盖")
+        return (load_json(os.path.join(SW, "sectors.json"), {}) or {}).get("sectors", [])
     save_json(os.path.join(SW, "sectors.json"),
               {"generated_at": dt.datetime.now().isoformat(timespec="seconds"),
                "source": "申万宏源·申万指数（akshare index_second_info_sw）",
@@ -108,10 +113,39 @@ def fetch_daily():
             "div_yield": (meta.get(code) or {}).get("div_yield"),
         })
     day = _trade_day()
+
+    # 降级守卫（2026-12-03 事故）：上游估值列或整表缺失时，不要用空值覆盖上一份完整面板。
+    # 处理：估值/parent 从最近一份完整面板补齐，并在文件里标 degraded / valuation_from。
+    _missing_pe = sum(1 for r in rows if r.get("pe_ttm") is None)
+    _degraded = (_missing_pe > len(rows) * 0.5) or (len(rows) < 100)
+    _fill_from, _filled = None, 0
+    if _degraded:
+        prevs = sorted(glob.glob(os.path.join(DAILY, "*.json")))
+        prevs = [x for x in prevs if os.path.basename(x)[:10] < day]
+        if prevs:
+            _fill_from = os.path.basename(prevs[-1])[:10]
+            prev = load_json(prevs[-1], {}) or {}
+            pmap = {r["code"]: r for r in (prev.get("sectors") or [])}
+            for r in rows:
+                p0 = pmap.get(r["code"]) or {}
+                for col in ("pe_ttm", "pb", "div_yield", "parent"):
+                    if r.get(col) is None and p0.get(col) is not None:
+                        r[col] = p0[col]
+                        _filled += 1
+            # 上一份有、今天整行缺失的板块：补回来（价格/成交留空，只保结构）
+            have = {r["code"] for r in rows}
+            for code, p0 in pmap.items():
+                if code not in have:
+                    rows.append({**p0, "close": None, "prev_close": None, "pct": None,
+                                 "amount": None, "volume": None, "_carried": True})
     save_json(os.path.join(DAILY, f"{day}.json"),
               {"date": day, "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
                "source": "申万宏源·申万二级行业实时行情（akshare index_spot_sw）+ 估值（index_second_info_sw）",
-               "count": len(rows), "sectors": rows})
+               "count": len(rows), "degraded": bool(_degraded),
+               "valuation_from": _fill_from, "filled_fields": _filled,
+               "sectors": rows})
+    if _degraded:
+        print(f"⚠ 申万面板降级：估值缺失 {_missing_pe}/{len(rows)} 行，已从 {_fill_from} 补齐 {_filled} 个字段")
     return day, rows
 
 
