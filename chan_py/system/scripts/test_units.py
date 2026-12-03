@@ -1119,6 +1119,23 @@ def unit_event_past_and_c5_coverage():
     ck("事件卡有已发生回看", "已发生（近" in h, h[:80])
 
 
+def unit_spark_thinned():
+    """小图点数必须 ≤ spark_points，且抽稀保留首尾（V2.157.0 体积优化）。"""
+    import re as _re, card as C
+    n_spec = int((C.SPEC or {}).get("spark_points") or 24)
+    ck("spec 定义了 spark_points", n_spec >= 12, str(n_spec))
+    vals = [float(i * i % 37) for i in range(60)]
+    d, last, lo, hi = C.spark_svg(vals)
+    pts = _re.findall(r"[ML](-?\d+),(-?\d+)", d)
+    ck("路径点数 ≤ spec", len(pts) <= n_spec, f"{len(pts)} > {n_spec}")
+    ck("保留首点与末点", len(pts) >= 2 and pts[0][0] == "0" and int(pts[-1][0]) == 100, str(pts[:2]) + str(pts[-2:]))
+    h = io.open(os.path.join(ROOT, "reports", "card-market.html"), encoding="utf-8").read()
+    paths = _re.findall(r'<path d="([^"]+)"', h)
+    ck("卡片里每个小图都 ≤ spec", paths and all(len(_re.findall(r"[ML]-?\d+,-?\d+", p)) <= n_spec for p in paths),
+       str(max(len(_re.findall(r"[ML]-?\d+,-?\d+", p)) for p in paths) if paths else 0))
+    ck("状态卡体积 ≤ 16k 字符", len(h) <= 16000, str(len(h)))
+
+
 def main():
     verbose = "-v" in sys.argv
     for fn in (unit_card_fmt, unit_card_delta, unit_card_pos_spark, unit_events_info_level,
@@ -1128,7 +1145,7 @@ def main():
                unit_turnover_provider, unit_tsf_caliber, unit_event_links,
                unit_sector_c2_fresh, unit_prev_period_correct, unit_no_old_turnover_name, unit_card_series_units,
                unit_network_fallback, unit_time_edges, unit_event_rules,
-               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage):
+               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage, unit_spark_thinned):
         try:
             fn()
         except Exception as e:

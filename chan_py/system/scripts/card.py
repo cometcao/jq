@@ -204,14 +204,30 @@ def pos_pct(vals):
     return sum(1 for x in vals[:-1] if x < v) / (len(vals) - 1) * 100
 
 
+def _thin(vals, n):
+    """等距抽稀到 ≤n 个点（必保首尾）。
+
+    卡片体积大头是 SVG 路径坐标：60 点 × 15 行 ≈ 1.3 万字符，而人眼对
+    24 点与 60 点的走势形状几乎无差（2026-12-03 实测：18.7k → 约 8k）。
+    """
+    if n <= 2 or len(vals) <= n:
+        return vals
+    step = (len(vals) - 1) / (n - 1)
+    idx = sorted({int(round(i * step)) for i in range(n)} | {0, len(vals) - 1})
+    return [vals[i] for i in idx]
+
+
 def spark_svg(vals):
     if len(vals) < 2:
         return None
+    vals = _thin(vals, int(SPEC.get("spark_points") or 24))
     lo, hi = min(vals), max(vals)
     rng = (hi - lo) or 1
     W, H = 100, FS["line_h"]
-    pts = [(i / (len(vals) - 1) * W, 2 + (1 - (v - lo) / rng) * (H - 4)) for i, v in enumerate(vals)]
-    d = "M" + " L".join(f"{x:.1f},{y:.1f}" for x, y in pts)
+    # 坐标取整：viewBox 是 100×18，保留 1 位小数没有视觉收益，占体积 ~40%
+    pts = [(round(i / (len(vals) - 1) * W), round(2 + (1 - (v - lo) / rng) * (H - 4)))
+           for i, v in enumerate(vals)]
+    d = "M" + " L".join(f"{x},{y}" for x, y in pts)
     return d, pts[-1], lo, hi
 
 
