@@ -925,6 +925,33 @@ def unit_catchup_and_daily():
     ck("daily 的最佳时点 >= 20:30", D.BEST_AFTER >= (20, 30), str(D.BEST_AFTER))
 
 
+def unit_facts_value_and_overwrite():
+    """facts 必须有数值 value；write_series 默认不覆盖已有期次；history 行带 source（V2.152.0）。"""
+    import json as _j, glob as _g, history as H
+    facts = _g.glob(os.path.join(ROOT, "data", "facts", "*", "*.json"))
+    no_val = []
+    for fp in facts:
+        r = _j.load(io.open(fp, encoding="utf-8"))
+        if r.get("value") is None and r.get("base_value") is None:
+            no_val.append(os.path.basename(os.path.dirname(fp)) + "/" + r.get("indicator_id", ""))
+    ck("facts 至少有一个数值字段", not no_val, str(no_val[:3]))
+    # 不覆盖语义
+    iid = "ZZ_TEST_OVERWRITE"
+    fp = os.path.join(ROOT, "data", "history", iid + ".jsonl")
+    try:
+        H.write_series(iid, [("2026-02-02", 10.0)], "x", "", full=True)
+        H.write_series(iid, [("2026-02-02", 99.0), ("2026-02-03", 11.0)], "x", "")
+        rows = {_j.loads(l)["data_period"]: _j.loads(l)["value"] for l in io.open(fp, encoding="utf-8").read().splitlines() if l.strip() and _j.loads(l).get("data_period")}
+        ck("回补默认不覆盖已有期次", rows.get("2026-02-02") == 10.0, str(rows))
+        ck("回补补齐缺失期次", rows.get("2026-02-03") == 11.0, str(rows))
+        H.write_series(iid, [("2026-02-02", 99.0)], "x", "", overwrite=True)
+        rows2 = {_j.loads(l)["data_period"]: _j.loads(l)["value"] for l in io.open(fp, encoding="utf-8").read().splitlines() if l.strip() and _j.loads(l).get("data_period")}
+        ck("显式 overwrite 才覆盖", rows2.get("2026-02-02") == 99.0, str(rows2))
+    finally:
+        if os.path.exists(fp):
+            os.remove(fp)
+
+
 def main():
     verbose = "-v" in sys.argv
     for fn in (unit_card_fmt, unit_card_delta, unit_card_pos_spark, unit_events_info_level,
@@ -934,7 +961,7 @@ def main():
                unit_turnover_provider, unit_tsf_caliber, unit_event_links,
                unit_sector_c2_fresh, unit_prev_period_correct, unit_no_old_turnover_name, unit_card_series_units,
                unit_network_fallback, unit_time_edges, unit_event_rules,
-               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily):
+               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite):
         try:
             fn()
         except Exception as e:

@@ -1560,8 +1560,20 @@ def to_record(spec, res, as_of):
         rec["current_state"] = res["current_state"]
         rec["shape"] = shape_of(res)
         # 单位归一：同时存基础值，下游算数不必再猜单位（2026-11-24 教训）
+        _txt = (res.get("current_state") or {}).get("数值")
+        # value = 原单位数值。此前只写 base_value，导致 194 条事实记录的 value 全为 None，
+        # 任何读 facts["value"] 的代码（含 history.append_from_facts）都静默拿不到数。
+        _orig = None
+        try:
+            import re as _re2
+            _m2 = _re2.search(r"[-+]?\d+(?:\.\d+)?", str(_txt or "").replace(",", ""))
+            if _m2:
+                _orig = float(_m2.group(0))
+        except Exception:
+            _orig = None
+        if _orig is not None:
+            rec["value"] = _orig
         if _unit_norm is not None:
-            _txt = (res.get("current_state") or {}).get("数值")
             _b, _bu, _sc = _unit_norm(_txt)
             if _b is not None:
                 rec["base_value"] = _b

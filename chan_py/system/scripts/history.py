@@ -44,7 +44,7 @@ def _dp_of(raw):
     return _f.norm_period(raw)
 
 
-def write_series(iid, rows, unit, note="", full=None):
+def write_series(iid, rows, unit, note="", full=None, overwrite=False, source=None):
     """增量合并：已有数据期保留，新抓到的期补进去（full=True 才重写）。
 
     守卫：期次必须是 YYYY-MM-DD、值必须是数字；否则拒写
@@ -89,14 +89,22 @@ def write_series(iid, rows, unit, note="", full=None):
             p, v = _r[0], _r[1]
         else:
             continue
-        if p and v is not None:
-            seen[p] = v
+        if not p or v is None:
+            continue
+        # 默认**不覆盖**已有期次：回补只补缺，避免不同口径（如 FDR007 覆盖 DR007）
+        # 把权威值悄悄改掉（2026-12-03 事故：11-27 的 1.37 被 FDR007 的 1.3745 覆盖）。
+        if p in seen and not overwrite:
+            continue
+        seen[p] = v
     with io.open(fp, "w", encoding="utf-8") as f:
         f.write(json.dumps({"indicator_id": iid, "unit": unit, "note": note,
                             "generated_at": dt.datetime.now().isoformat(timespec="seconds")},
                            ensure_ascii=False) + "\n")
         for p in sorted(seen):
-            f.write(json.dumps({"data_period": p, "value": seen[p], "base_value": seen[p]}, ensure_ascii=False) + "\n")
+            _row = {"data_period": p, "value": seen[p], "base_value": seen[p]}
+            if source:
+                _row["source"] = source
+            f.write(json.dumps(_row, ensure_ascii=False) + "\n")
     return len(seen)
 
 
@@ -135,7 +143,7 @@ def backfill_dr007(months=2):
         for _, r in df.iterrows():
             rows.append((str(r["date"])[:10], float(r["FDR007"])))
         time.sleep(1)
-    return write_series("MKT_DR007", sorted(rows), "%", "FDR007（DR007 定盘代理，日频）")
+    return write_series("MKT_DR007", sorted(rows), "%", "FDR007（DR007 定盘代理，日频）", source="FDR007·akshare 回补")
 
 
 def backfill_cgb(days=120):
@@ -156,7 +164,7 @@ def backfill_cgb(days=120):
     gz["日期"] = gz["日期"].astype(str).str[:10]
     rows = [{"data_period": r["日期"], "value": float(r["10年"])}
             for _, r in gz.iterrows() if str(r["10年"]) not in ("nan", "None")]
-    n = write_series("MKT_CGB10Y", rows, "%")
+    n = write_series("MKT_CGB10Y", rows, "%", source="中债国债收益率曲线·akshare 回补")
     print(f"中债 10Y 历史回补：{len(rows)} 期（{rows[0]['data_period']} ~ {rows[-1]['data_period']}）")
     return n
 
@@ -166,7 +174,7 @@ def backfill_margin(n):
     df = ak.stock_margin_account_info().copy()
     df = df.dropna(subset=["融资余额"]).sort_values("日期").tail(n)
     rows = [(str(r["日期"])[:10], float(r["融资余额"])) for _, r in df.iterrows()]
-    return write_series("MKT_MARGIN_BAL", rows, "亿元", "融资余额（全市场，日频）")
+    return write_series("MKT_MARGIN_BAL", rows, "亿元", "融资余额（全市场，日频）", source="两融汇总·akshare 回补")
 
 
 def backfill_margin_inv(n):
@@ -174,7 +182,7 @@ def backfill_margin_inv(n):
     df = ak.stock_margin_account_info().copy()
     df = df.dropna(subset=["个人投资者数量"]).sort_values("日期").tail(n)
     rows = [(str(r["日期"])[:10], float(r["个人投资者数量"])) for _, r in df.iterrows()]
-    return write_series("RTL_MARGIN_INVESTORS", rows, "万户", "两融个人投资者数（日频）")
+    return write_series("RTL_MARGIN_INVESTORS", rows, "万户", "两融个人投资者数（日频）", source="两融投资者统计·akshare 回补")
 
 
 def backfill_turnover(n):
@@ -189,7 +197,7 @@ def backfill_turnover(n):
             out.setdefault(str(r["date"])[:10], 0.0)
             out[str(r["date"])[:10]] += float(r["amount"]) / 1e8
     rows = sorted(out.items())
-    return write_series("MKT_TURNOVER", rows[-n:], "亿元", "沪指+深成指成交额合计（口径窄于全市场）")
+    return write_series("MKT_TURNOVER", rows[-n:], "亿元", "沪指+深成指成交额合计（口径窄于全市场）", source="指数成交额·akshare 回补（窄口径）")
 
 
 
@@ -217,7 +225,7 @@ def backfill_collateral(n=60):
         raise ValueError(f"列不符：{list(df.columns)}")
     df = df.dropna(subset=[col[0]]).sort_values("日期").tail(n)
     rows = [(str(r["日期"])[:10], float(r[col[0]])) for _, r in df.iterrows()]
-    return write_series("MKT_MARGIN_COLLATERAL", rows, "亿元", "两融担保物总价值（日频）")
+    return write_series("MKT_MARGIN_COLLATERAL", rows, "亿元", "两融担保物总价值（日频）", source="两融担保物·akshare 回补")
 
 
 

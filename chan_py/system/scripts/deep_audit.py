@@ -342,6 +342,84 @@ def _auto_cumulative():
     return out
 
 
+def _facts_history_divergence():
+    """facts vs history 同日数值不一致（相对差 >0.5%）。
+
+    意义：history 是展示与分位的来源，facts 是审计台账；两者同日不同值说明
+    某一方被覆盖或口径不同（2026-12-03：DR007 被 FDR007 覆盖；成交额 facts 残留旧口径）。
+    单位换算取整（如 15.82 万亿 → 158200）不算问题，故用 0.5% 容差并忽略 |diff|<1。
+    """
+    out = []
+    for fp in glob.glob(os.path.join(ROOT, "data", "facts", "*", "*.json")):
+        try:
+            r = json.load(io.open(fp, encoding="utf-8"))
+        except Exception:
+            continue
+        iid, dp = r.get("indicator_id"), (r.get("data_period") or "")[:10]
+        fv = r.get("base_value") if r.get("base_value") is not None else r.get("value")
+        if fv is None or not re.match(r"^\d{4}-\d{2}-\d{2}$", dp):
+            continue
+        hp = os.path.join(ROOT, "data", "history", f"{iid}.jsonl")
+        if not os.path.exists(hp):
+            continue
+        for line in io.open(hp, encoding="utf-8").read().splitlines():
+            if not line.strip():
+                continue
+            try:
+                h = json.loads(line)
+            except Exception:
+                continue
+            if (h.get("data_period") or "")[:10] != dp:
+                continue
+            hv = h.get("base_value") if h.get("base_value") is not None else h.get("value")
+            if hv is None:
+                break
+            try:
+                d = abs(float(hv) - float(fv))
+            except Exception:
+                break
+            if d > 1 and d / max(abs(float(fv)), 1e-9) > 0.005:
+                out.append((iid, dp, float(hv), float(fv)))
+            break
+    return out
+
+
+AUDIT_FROM = "2026-12-03"
+
+
+def _untraceable_history(days=90):
+    """history 里最近 N 天的行，必须能在 facts 或 revisions 找到来源（可追溯性）。
+
+    2026-12-03 事故：MKT_ELEC_YOY 的 2026-10-01 行既无 facts 也无 revisions，
+    来路不明（疑为早期回补误写），却参与了分位计算。
+    """
+    import datetime as _dt
+    cutoff = (_dt.date.today() - _dt.timedelta(days=days)).isoformat()
+    out = []
+    for fp in glob.glob(os.path.join(ROOT, "data", "history", "*.jsonl")):
+        iid = os.path.basename(fp)[:-6]
+        for line in io.open(fp, encoding="utf-8").read().splitlines():
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            dp = (r.get("data_period") or "")[:10]
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", dp) or dp < cutoff:
+                continue
+            if os.path.exists(os.path.join(ROOT, "data", "facts", dp, f"{iid}.json")):
+                continue
+            if os.path.exists(os.path.join(ROOT, "data", "revisions", iid, f"{dp}.jsonl")):
+                continue
+            if r.get("source"):
+                continue           # 回补行带来源标记（legacy 行已显式声明来源未记录）
+            if dp < AUDIT_FROM:
+                continue           # 审计起点之前的历史行不追溯
+            out.append((iid, dp, r.get("value")))
+    return out
+
+
 def main():
     verbose = "-v" in sys.argv
     F, H, C = facts_index(), hist_index(), cache_index()
@@ -361,6 +439,11 @@ def main():
         add("ERROR", "板块", f"板块巡检异常：{type(e).__name__}: {e}")
     check_events()
     check_docs()
+    for iid, dp, v in _untraceable_history():
+        add("WARN", "溯源", f"history 行无审计溯源 {iid} {dp}={v}（既无 facts 也无 revisions）")
+    _div = _facts_history_divergence()
+    for iid, dp, hv, fv in _div:
+        add("ERROR", "三角", f"facts 与 history 同日不一致 {iid} {dp}：history {hv} vs facts {fv}")
     replay_days(3)
 
     errs = [f for f in FINDINGS if f["level"] == "ERROR"]
