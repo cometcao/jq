@@ -1098,6 +1098,27 @@ def unit_sector_coverage_and_revisions():
     ck("市场页有修订链行", any("修订链" in l for l in t2.splitlines()))
 
 
+def unit_event_past_and_c5_coverage():
+    """C5 写明覆盖只数；事件卡有已发生回看；日历无 HTML；个股公告不混进市场层（V2.156.0）。"""
+    import re as _re, json as _j, glob as _g
+    # 1) 板块 C5 覆盖率
+    t = io.open(os.path.join(ROOT, "reports", "2026-12-03-sector-半导体-state.md"), encoding="utf-8").read()
+    c5 = next((l for l in t.splitlines() if l.startswith("C5")), "")
+    ck("C5 有覆盖只数", bool(_re.search(r"覆盖 \d+/\d+ 只成分", c5)), c5[:90])
+    # 2) 事件日历无 HTML 标签
+    cal = _j.load(io.open(sorted(_g.glob(os.path.join(ROOT, "data", "events", "calendar-*.json")))[-1], encoding="utf-8"))
+    bad = [e.get("scope") for e in (cal.get("events") or []) if "<" in (e.get("scope") or "")]
+    ck("日历 scope 无 HTML 标签", not bad, str(bad[:2]))
+    # 3) 个股公告标 layer=个股，不混进市场层
+    comp = [e for e in (cal.get("events") or []) if (e.get("issuer") or "") == "巨潮资讯"]
+    ck("个股公告标 layer=个股", all(e.get("layer") == "个股" for e in comp), str(len(comp)))
+    mkt_hap = [e for e in (cal.get("events") or []) if e.get("event_status") == "已发生" and (e.get("layer") or "市场") == "市场"]
+    ck("市场层已发生不含巨潮公告", not any((e.get("issuer") or "") == "巨潮资讯" for e in mkt_hap), str(len(mkt_hap)))
+    # 4) 事件卡有已发生回看行
+    h = io.open(os.path.join(ROOT, "reports", "card-events.html"), encoding="utf-8").read()
+    ck("事件卡有已发生回看", "已发生（近" in h, h[:80])
+
+
 def main():
     verbose = "-v" in sys.argv
     for fn in (unit_card_fmt, unit_card_delta, unit_card_pos_spark, unit_events_info_level,
@@ -1107,7 +1128,7 @@ def main():
                unit_turnover_provider, unit_tsf_caliber, unit_event_links,
                unit_sector_c2_fresh, unit_prev_period_correct, unit_no_old_turnover_name, unit_card_series_units,
                unit_network_fallback, unit_time_edges, unit_event_rules,
-               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions):
+               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage):
         try:
             fn()
         except Exception as e:

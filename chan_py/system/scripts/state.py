@@ -695,6 +695,7 @@ def persist_compares(records):
 
 
 HIST_DIR = os.path.join(ROOT, "reports", "state-history")
+_layer_ctx = {"layer": "market"}
 
 
 def chain_summary(lines):
@@ -920,6 +921,107 @@ def ring_readings(as_of):
                    "，并且集中在少数板块。" if cc is not None else "。")
         out["C6"] = head + "。" + breadth_txt + conc_txt
     return out
+
+
+def revision_info(iid, period=None):
+    """本期修订链：返回 (修订次数, 首个值, 最后值)。用于标「本期已修订 n 次」。
+
+    revisions/<iid>/<period>.jsonl 每次落盘追加一条，seq 从 0 起。
+    n = 记录数 - 1（首次落盘不算"修订"）。
+    """
+    per = (period or glob_period(iid) or "")[:10]
+    if not per:
+        return 0, None, None
+    fp = os.path.join(ROOT, "data", "revisions", iid, f"{per}.jsonl")
+    if not os.path.exists(fp):
+        return 0, None, None
+    vals = []
+    for line in io.open(fp, encoding="utf-8").read().splitlines():
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except Exception:
+            continue
+        v = r.get("value")
+        if isinstance(v, (int, float)):
+            vals.append(v)
+        else:
+            # revisions 里存的是文本（"1.28%" / "16305.78 亿元"），必须解析成数值
+            try:
+                import re as _re2
+                m2 = _re2.search(r"[-+]?\d+(?:\.\d+)?", str(v).replace(",", ""))
+                if m2:
+                    vals.append(float(m2.group(0)))
+            except Exception:
+                pass
+    if len(vals) <= 1:
+        return 0, (vals[0] if vals else None), (vals[-1] if vals else None)
+    # 修订次数 = 值实际发生变化的次数（同一值重复落盘不算修订）
+    changes = sum(1 for a, b in zip(vals, vals[1:]) if abs(a - b) > max(abs(a) * 1e-9, 1e-9))
+    return changes, vals[0], vals[-1]
+
+
+def _rev_line(limit=3):
+    """页面 meta 的修订链一行：近 120 天值发生过变化的期次（最多 3 个指标）。"""
+    if _layer_ctx.get("layer") != "market":
+        return "- 修订链：仅市场层列出"
+    rows = []
+    for d in sorted(glob.glob(os.path.join(ROOT, "data", "revisions", "*"))):
+        iid = os.path.basename(d)
+        ch = revision_changes(iid)
+        if ch:
+            per, n, f0, f1 = ch[0]
+            rows.append((n, iid, per, f0, f1))
+    if not rows:
+        return "- 修订链：近 120 天无值变化"
+    rows.sort(reverse=True)
+    parts = [f"{id_label(iid).split('（')[0]} {per} {n} 次 {f0}→{f1}" for n, iid, per, f0, f1 in rows[:limit]]
+    more = f"；另 {len(rows)-limit} 个指标" if len(rows) > limit else ""
+    return "- 修订链（近 120 天值发生变化）：" + "；".join(parts) + more
+
+
+def revision_changes(iid, within_days=120):
+    """该指标近 N 天内**值发生过变化**的期次（修订链）。
+
+    返回 [(period, changes, first, last)]，按 period 降序。
+    "修订"只算值真的变了；同一值重复落盘不算（2026-12-03 定义）。
+    """
+    d = os.path.join(ROOT, "data", "revisions", iid)
+    if not os.path.isdir(d):
+        return []
+    cutoff = (dt.date.today() - dt.timedelta(days=within_days)).isoformat()
+    out = []
+    for fp in glob.glob(os.path.join(d, "*.jsonl")):
+        per = os.path.basename(fp)[:-6]
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", per) or per < cutoff:
+            continue
+        vals = []
+        for line in io.open(fp, encoding="utf-8").read().splitlines():
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            v = r.get("value")
+            if isinstance(v, (int, float)):
+                vals.append((float(v), str(v)))
+            else:
+                m2 = re.search(r"[-+]?\d+(?:\.\d+)?", str(v).replace(",", ""))
+                if m2:
+                    vals.append((float(m2.group(0)), str(v)))
+        if len(vals) < 2:
+            continue
+        ch = sum(1 for a, b in zip(vals, vals[1:]) if abs(a[0] - b[0]) > max(abs(a[0]) * 1e-9, 1e-9))
+        if ch:
+            out.append((per, ch, vals[0][1], vals[-1][1]))
+    out.sort(reverse=True)
+    return out
+
+
+def glob_period(iid):
+    return period(iid)
 
 
 def id_label(iid):
@@ -1163,10 +1265,10 @@ def _sw_margin_of(code):
     """
     mdir = os.path.join(SW_DIR, "margin")
     if not os.path.isdir(mdir):
-        return None, 0, None, None, None
+        return None, 0, None, None, None, None, 0
     fs = sorted(glob.glob(os.path.join(mdir, "*.json")))
     if not fs:
-        return None, 0, None, None, None
+        return None, 0, None, None, None, None, 0
 
     def _load(fp):
         try:
@@ -1181,17 +1283,20 @@ def _sw_margin_of(code):
         with io.open(os.path.join(SW_DIR, "constituents.json"), encoding="utf-8") as f:
             cons = (json.load(f).get("sectors") or {})
     except Exception:
-        return None, 0, None, None, None
+        return None, 0, None, None, None, None, 0
     codes = (cons.get(code) or {}).get("codes") or []
     bal = m.get("fin_bal") or {}
     pbal = prev.get("fin_bal") or {}
     hit = [c for c in codes if c in bal]
     if not hit:
-        return None, 0, m.get("date"), None, None
+        return None, 0, m.get("date"), None, None, None, 0
     cur = sum(bal[c] for c in hit)
     same = [c for c in hit if c in pbal]          # 只比两期都有的标的
     prev_sum = sum(pbal[c] for c in same) if same and len(same) >= max(1, int(len(hit) * TH["prev_coverage"])) else None
-    return cur, len(hit), m.get("date"), prev_sum, (prev.get("date") if same else None)
+    # 可比口径当期值：必须与 prev_sum 用同一批标的，否则新纳入的标的会造成假跳变
+    # （2026-12-03 事故：300065 只在 12-02 明细里出现，直接比合计会显示 +92% 假加杠杆）
+    cur_same = sum(bal[c] for c in same) if same else None
+    return cur, len(hit), m.get("date"), prev_sum, (prev.get("date") if same else None), cur_same, len(same)
 
 
 
@@ -1262,12 +1367,17 @@ def sector_readings(sector, rings_data):
         out["C3"] = (f"板块 PE {d.get('sec_pe', 0):.2f}，是沪深300 的 {r:.2f} 倍，"
                      f"相对全市场{word} {abs(r-1)*100:.0f}%。倍数本身不说明会不会回去。")
 
-    # C4 杠杆
+    # C4 杠杆（方向必须用可比口径：两期都有的标的，否则新纳入标的会造出假跳变）
     if d.get("margin") is not None:
+        _cv = d.get("margin_cov") or (0, 0)
+        _cov_txt = (f"，覆盖 {_cv[1]}/{_cv[0]} 只成分（{_cv[1]/_cv[0]*100:.0f}%）" if _cv[0] else "")
         if d.get("margin_prev") is not None:
-            dl = d["margin"] - d["margin_prev"]
+            _cmp = d.get("margin_cmp")
+            base = _cmp if _cmp is not None else d["margin"]
+            dl = base - d["margin_prev"]
             word = "增加" if dl > 0.01 else ("减少" if dl < -0.01 else "基本持平")
-            out["C4"] = (f"板块内 {d.get('margin_n', 0)} 只深市标的融资余额合计 {d['margin']:,.2f} 亿元，"
+            _cmp_txt = (f"；可比口径（两期都有的标的）{_cmp:,.2f} 亿元" if _cmp is not None else "")
+            out["C4"] = (f"板块内 {d.get('margin_n', 0)} 只深市标的融资余额合计 {d['margin']:,.2f} 亿元{_cov_txt}{_cmp_txt}，"
                          f"较上一期（{d.get('margin_prev_d')}）{word} {abs(dl):,.2f} 亿元。"
                          f"这是场内借来的钱在板块里的规模（沪市未纳入）。")
         else:
@@ -1277,8 +1387,10 @@ def sector_readings(sector, rings_data):
     # C5 主体
     if d.get("lhb") is not None:
         side = "净卖出" if d["lhb"] < 0 else ("净买入" if d["lhb"] > 0 else "净额为零")
+        _cv5 = d.get("lhb_cov") or (0, 0)
         out["C5"] = (f"近 7 日板块内 {d.get('lhb_n', 0)} 只个股上榜龙虎榜，合计{side} {abs(d['lhb']):.2f} 亿元。"
-                     f"只覆盖上榜的少数个股。")
+                     + (f"覆盖 {_cv5[1]}/{_cv5[0]} 只成分，" if _cv5[0] else "")
+                     + "只覆盖上榜的少数个股，不代表板块全部机构行为。")
 
     # C6 结果
     parts = []
@@ -1473,34 +1585,51 @@ def build_sector(policy, sector=None, replay=None):
     mbal, mn, mday, mprev, mprev_d = (None, 0, None, None, None)
     if sw_list:
         _tot_m, _tot_n, _d0, _tot_p, _pd = 0.0, 0, None, 0.0, None
+        _tot_same, _n_same = 0.0, 0
         _has_prev = True
         for _x in sw_list:
-            _b, _n, _d, _p, _pdd = _sw_margin_of(_x["code"])
+            _b, _n, _d, _p, _pdd, _cs, _ns = _sw_margin_of(_x["code"])
             if _b is not None:
                 _tot_m += _b; _tot_n += _n; _d0 = _d0 or _d
                 if _p is None:
                     _has_prev = False
                 else:
                     _tot_p += _p; _pd = _pd or _pdd
+                    _tot_same += (_cs or 0); _n_same += _ns
         if _tot_n:
             mbal, mn, mday = _tot_m, _tot_n, _d0
             if _has_prev and _tot_n:
                 mprev, mprev_d = _tot_p, _pd
+    # 覆盖率：深市已纳入只数 ÷ 板块成分总数（沪市无公开两融明细，故分母是全部成分）
+    _cons_total = 0
+    try:
+        with io.open(os.path.join(SW_DIR, "constituents.json"), encoding="utf-8") as _cf:
+            _allc = (json.load(_cf).get("sectors") or {})
+        _cons_total = sum(len((_allc.get(_x["code"]) or {}).get("codes") or []) for _x in (sw_list or []))
+    except Exception:
+        _cons_total = 0
+    _cov_txt = (f"（覆盖 {mn}/{_cons_total} 只，{mn / _cons_total * 100:.0f}%；沪市无公开两融明细）"
+                if _cons_total else "（覆盖只数未知）")
     if mbal is not None:
-        _rd_data.update({"margin": mbal, "margin_n": mn, "margin_prev": mprev, "margin_prev_d": mprev_d})
+        _rd_data.update({"margin": mbal, "margin_n": mn, "margin_prev": mprev,
+                         "margin_prev_d": mprev_d, "margin_cov": (_cons_total, mn),
+                         "margin_cmp": (_tot_same if _n_same else None)})
         if mprev is not None:
-            _dw = "不变" if abs(mbal - mprev) < TH["margin_change_yi"] else ("加杠杆" if mbal > mprev else "去杠杆")
+            _cs = _tot_same if _n_same else None
+            _dw = ("不变" if abs((_cs or mbal) - mprev) < TH["margin_change_yi"]
+                   else ("加杠杆" if (_cs or mbal) > mprev else "去杠杆"))
             rings[3].add(f"{_dw}（{mday}）",
-                         f"板块内 {mn} 只深市标的融资余额合计 {mbal:,.2f} 亿元，"
+                         f"板块内 {mn} 只深市标的融资余额合计 {mbal:,.2f} 亿元{_cov_txt}；"
+                         f"可比口径（两期都有 {_n_same} 只）{(_cs or 0):,.2f} 亿元，"
                          f"上一期 {mprev:,.2f} 亿元（{mprev_d}）",
-                         "仅覆盖深市标的，沪市未纳入；不是板块全部杠杆资金",
+                         f"仅覆盖深市标的；覆盖 {mn}/{_cons_total or '?'} 只，沪市未纳入；不是板块全部杠杆资金",
                          "〔C 类·深交所两融明细 × 申万二级成分，自算汇总…〕")
             _rd_data["margin_delta"] = mbal - mprev
         else:
             rings[3].add("不可读（—）",
-                         f"无前值（无证据可判方向）：板块内 {mn} 只深市标的融资余额合计 {mbal:,.2f} 亿元"
+                         f"无前值（无证据可判方向）：板块内 {mn} 只深市标的融资余额合计 {mbal:,.2f} 亿元{_cov_txt}"
                          f"（深交所官方明细汇总，{mday}），仅单日数据",
-                         "仅覆盖深市标的，沪市未纳入；次日累积后即可判方向",
+                         f"仅覆盖深市标的；覆盖 {mn}/{_cons_total or '?'} 只；次日累积后即可判方向",
                          "〔C 类·深交所两融明细 × 申万二级成分，自算汇总…〕")
     else:
         rings[3].add("不可读（—）", "板块层杠杆无可用口径（沪市两融无公开接口；深市明细未拉到）", "该环无证据")
@@ -1508,10 +1637,10 @@ def build_sector(policy, sector=None, replay=None):
     _lhb, _lhb_d, _lhb_n = _sector_lhb_sw(sector)
     v5 = _lhb     # 只用本板块（申万成分）口径；不得回退到配置里的目标板块数值
     if v5 is not None:
-        _rd_data.update({"lhb": v5, "lhb_n": _lhb_n})
+        _rd_data.update({"lhb": v5, "lhb_n": _lhb_n, "lhb_cov": (_cons_total, _lhb_n)})
         word = "机构增" if v5 > 0 else ("机构减" if v5 < 0 else "机构不变")
         rings[4].add(f"{word}（{_lhb_d or period('SECTOR_INST_FLOW')}）",
-                     f"板块内上榜个股龙虎榜净买额 {v5:+.2f} 亿（近 7 日累计，{_lhb_n} 只；申万成分口径）",
+                     f"板块内上榜个股龙虎榜净买额 {v5:+.2f} 亿（近 7 日累计，{_lhb_n} 只上榜 / 覆盖 {_lhb_n}/{_cons_total or '?'} 只成分；申万成分口径）",
                      "仅覆盖上榜个股，不代表板块内全部机构行为", tag_of("SECTOR_INST_FLOW"))
     else:
         rings[4].add("不可读（—）",
@@ -1643,6 +1772,7 @@ def main():
     else:
         as_of, body = build(args.policy, args.include_events, replay=args.as_of)
         head = f"as-of {as_of}（最新交易日；行内 * 表示该行数据期早于 as-of）"
+    _layer_ctx["layer"] = args.layer
     if args.layer != "sector":
         body += fresh_block(as_of, "市场")
         body += lowfreq_note(as_of, "市场")
@@ -1680,7 +1810,8 @@ def main():
             f"- 分级策略：{_policy_txt}\n"
             f"- 已与官方对账（B 类）：{_bnames}\n"
             f"- 今日跳过 {len(_skips)} 条：{_skip_txt}\n"
-            f"- 时效：数据期落后超过 3 倍频率的指标不落盘，直接标不可读\n")
+            f"- 时效：数据期落后超过 3 倍频率的指标不落盘，直接标不可读\n"
+            + _rev_line() + "\n")
     lines = ["", "数据溯源（逐项核对；官方直连才可能升 B）：",
              "| 指标 | 官方源 | 请求域名 | 直连官方 | 档位 |", "|---|---|---|---|---|"]
     for iid in missing:

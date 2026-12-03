@@ -60,13 +60,17 @@ def to_event_record(raw, calendar_version=1):
     import hashlib
 
     date = raw["date"]
-    title = (raw.get("title") or "")[:80]
-    issuer = raw.get("issuer") or ""
+    # 搜索接口会给命中词加 <em> 高亮，必须整段清掉（2026-12-03：日历里出现 "灿能<em>电力</em>："）
+    title = re.sub(r"<[^>]+>", "", str(raw.get("title") or ""))[:80]
+    issuer = re.sub(r"<[^>]+>", "", str(raw.get("issuer") or ""))
     h = hashlib.md5(f"{date}|{issuer}|{title}".encode("utf-8")).hexdigest()[:6]
     return {
         "event_id": f"EVT-{date.replace('-', '')}-{h}",
         "event_type": raw.get("event_type") or "其他",
-        "layer": raw.get("layer") or "市场",
+        # 巨潮公告一律归个股层：即使某个抓取任务把它标成市场层/解禁，
+        # 也不允许公司公告混进市场层日历（2026-12-03）
+        "layer": ("个股" if str(raw.get("issuer") or "") == "巨潮资讯"
+                  else (raw.get("layer") or "市场")),
         "event_date": date,
         "event_time": (raw.get("time") or None),
         "scope": title,                      # schema 无 title 字段，标题落 scope
@@ -578,6 +582,10 @@ def collect(today, horizon):
             continue
         if e.get("event_type") in ("数据发布", "解禁") or e.get("category") in ("新股发行", "公开市场操作"):
             kept.append(e)
+            continue
+        if e.get("category") == "公告" or str(e.get("issuer") or "") == "巨潮资讯":
+            e2 = dict(e); e2["layer"] = "个股"
+            kept.append(e2)
             continue
         if info_level(e.get("title") or "") == "low":
             dropped += 1

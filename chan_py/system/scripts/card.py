@@ -789,8 +789,44 @@ def build_events():
                 html.append("".join(cell))
             html.append("</tr>")
         html.append("</table>")
+    _pl = _past_line(evs, as_of)
+    if _pl:
+        html.append(f'<div class="en" style="margin-top:6px">{_pl}</div>')
     html.append("</div>")
     return "".join(html)
+
+
+def _past_line(evs, as_of, days=5, limit=3):
+    """已发生回看：近 N 天市场层已发生事件，一行文字（R8 文字模式，不用符号）。
+
+    只取市场层（个股公告 layer=个股 不进市场日历），按信息含量优先、最近的在前。
+    """
+    import datetime as _dt
+    try:
+        end = _dt.date.fromisoformat(as_of)
+    except Exception:
+        return ""
+    start = (end - _dt.timedelta(days=days)).isoformat()
+    past = [e for e in evs
+            if e.get("event_status") == "已发生"
+            and (e.get("layer") or "市场") == "市场"
+            and start <= (e.get("event_date") or "") <= as_of]
+    if not past:
+        return ""
+    # 按信息含量排序：数据发布/政策/公开市场操作优先，其次按日期新→旧
+    _prio = {"数据发布": 3, "政策": 3, "公开市场操作": 3, "会议": 2, "解禁": 1}
+    def _kw(e):
+        t = (e.get("scope") or "")
+        return 1 if any(k in t for k in ("逆回购", "MLF", "LPR", "降准", "利率", "统计数据", "发布")) else 0
+    past.sort(key=lambda e: (_prio.get(e.get("event_type") or "", 0), _kw(e),
+                             e.get("event_date") or "", e.get("event_time") or ""), reverse=True)
+    parts = []
+    for e in past[:limit]:
+        t = (e.get("scope") or "").strip()
+        parts.append(f"{(e.get('event_date') or '')[5:]} {t[:26]}")
+    more = f"；另 {len(past) - limit} 条" if len(past) > limit else ""
+    return (f"已发生（近 {days} 天，共 {len(past)} 条，仅市场层；个股公告另存 layer=个股）："
+            + "；".join(parts) + more)
 
 
 EVENT_CSS = """<style>
