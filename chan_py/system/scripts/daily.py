@@ -48,6 +48,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--no-catchup", action="store_true")
+    ap.add_argument("--sectors", action="store_true",
+                    help="同时更新板块层（申万面板/广度/两融/板块页），约多 3 分钟")
     a = ap.parse_args()
 
     now = dt.datetime.now()
@@ -58,10 +60,12 @@ def main():
         return 2
 
     steps = []
+    # 顺序很重要：必须**先刷新再补缺口**。反过来的话，当天数据必然"缺"，
+    # catchup 会对每个序列跑一遍全量回补（2026-12-04 实测多花 17 分钟）。
+    steps.append(("刷新", ["scripts/refresh.py"] + ([] if a.sectors else ["--skip-sectors"])))
     if not a.no_catchup:
         steps.append(("补缺口", ["scripts/catchup.py", "--days", "14"]))
     steps += [
-        ("刷新", ["scripts/refresh.py"]),
         ("市场层", ["scripts/state.py", "--layer", "market", "--write", "--archive", "--json"]),
         ("板块层", ["scripts/state.py", "--layer", "sector", "--all-sectors"]),
         ("状态卡", ["scripts/card.py", "--out", "reports/card-market.html"]),

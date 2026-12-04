@@ -1332,7 +1332,8 @@ def fetch_one(spec, args, as_of):
         if fn is None:
             errors.append(f"{source}: 无可用函数")
             continue
-        for attempt in (1, 2, 3):
+        _tries = 1 if spec["id"] in _failed_today else 3
+        for attempt in range(1, _tries + 1):
             try:
                 throttled(source)
                 df = fn(**call_kwargs(spec, as_of))
@@ -1592,6 +1593,17 @@ def main():
     ap.add_argument("--no-cache", action="store_true")
     args = ap.parse_args()
 
+    # 今日已失败的指标集合：当日只试 1 次（失败重试 3 次是白白耗时）
+    _failed_today = set()
+    try:
+        for _r in load_skips():
+            if str(_r.get("reason", "")).startswith("取数失败"):
+                _failed_today.add(_r.get("indicator_id"))
+    except Exception:
+        pass
+    if _failed_today:
+        print(f"[已知失败 {len(_failed_today)} 项 → 本次只试 1 次] {', '.join(sorted(_failed_today))[:120]}")
+
     if args.list:
         for s in SPECS:
             print(f"{s['id']:<16}{s['channel']:<4}{s['subject']:<5}{s['freq']:<3}{','.join(p[0] for p in s['providers'])}")
@@ -1697,7 +1709,9 @@ def main():
         miss += rec["missing_type"] != "none"
     print("-" * 96)
     print(f"成功 {ok} / 失败 {miss}（C 类源；对账后升 B 见 scripts/README.md）")
-    return 0 if miss == 0 else 1
+    # 只要有至少 1 个指标拿到数据就算成功：源部分失败是常态（今日 27 成功 / 15 失败），
+    # 用 miss==0 判失败会让整步永远显示 ✗，掩盖了"数据其实已经进来"的事实。
+    return 0 if ok > 0 else 1
 
 
 if __name__ == "__main__":

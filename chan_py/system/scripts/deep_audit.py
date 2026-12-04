@@ -338,6 +338,11 @@ def _check_sector_share():
         return
     panel = load(panels[-1], {}) or {}
     day = panel.get("date") or os.path.basename(panels[-1])[:10]
+    # 板块层现在按需更新：市场层 as-of 可能领先面板一天。不同日不能比（分母不同期）。
+    _mkt_as_of = (st.get("as_of") or "")[:10]
+    if _mkt_as_of and day and day != _mkt_as_of:
+        add("INFO", "板块", f"板块层未更新（面板 {day} / 市场层 {_mkt_as_of}）：份额分母复核跳过")
+        return
     amt = {x.get("name"): (x.get("amount") or 0) for x in (panel.get("sectors") or [])}
     bad = 0
     for fp in glob.glob(os.path.join(ROOT, "reports", f"{day}-sector-*-state.md")):

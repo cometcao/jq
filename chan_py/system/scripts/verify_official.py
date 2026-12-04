@@ -15,6 +15,7 @@
 """
 import argparse
 import datetime as dt
+import glob
 import io
 import json
 import os
@@ -216,10 +217,35 @@ def official_cninfo(date, keyword="减持", sample=3):
 
 
 
+def _cache_sig():
+    """缓存指纹：data/cache/*.json 的 mtime+size 摘要（判断能否跳过当日对账）。"""
+    import hashlib
+    h = hashlib.md5()
+    for fp in sorted(glob.glob(os.path.join(ROOT, "data", "cache", "*.json"))):
+        try:
+            st = os.stat(fp)
+        except Exception:
+            continue
+        h.update(f"{os.path.basename(fp)}:{int(st.st_mtime)}:{st.st_size};".encode())
+    return h.hexdigest()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--force", action="store_true", help="今天已核对过也重跑")
     a = ap.parse_args()
+
+    # 当日已核对且缓存未变 → 跳过（原先每次约 200s，一天重复跑没有意义）
+    _stamp = os.path.join(ROOT, "data", "official", ".last_verified.json")
+    if not a.force and not a.dry and os.path.exists(_stamp):
+        try:
+            _prev = json.load(io.open(_stamp, encoding="utf-8"))
+            if _prev.get("date") == dt.date.today().isoformat() and _prev.get("cache_sig") == _cache_sig():
+                print(f"官方对账今日已核对（{_prev.get('date')}，{_prev.get('n', 0)} 项），跳过；--force 重跑")
+                return 0
+        except Exception:
+            pass
 
     print(f"{'指标':<16}{'缓存值':>12}{'官方值':>12}  结论")
     print("-" * 62)
@@ -276,6 +302,12 @@ def main():
             print(f"INST_INSIDER_NET  原文抽样可核 {int(got)} 条 → 可升 B")
 
     print(f"核对一致 {ok} 项" + ("（已写入 data/official/，下次 fetch 时升 B）" if not a.dry and ok else ""))
+    if not a.dry:
+        try:
+            with io.open(_stamp, "w", encoding="utf-8") as f:
+                json.dump({"date": dt.date.today().isoformat(), "n": ok, "cache_sig": _cache_sig()}, f)
+        except Exception:
+            pass
     return 0
 
 

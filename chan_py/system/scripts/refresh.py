@@ -62,15 +62,27 @@ def need_refresh(force=False):
     return False, f"{as_of} 的快照 {age:.0f} 分钟前刚刷过，跳过"
 
 
-def run(args, label, timeout=300):
+# 每步超时（秒）。2026-12-04 事故：统一 300s 把「抓数/历史/事件/日检」全部腰斩，
+# 数据没进来却照样出卡 —— 属于静默降级，比慢更糟。
+STEP_TIMEOUT = {
+    "抓数": 900, "官方对账": 420, "历史": 600, "每日diff": 120, "事件": 540,
+    "分支": 120, "日检(巡检+台账)": 420, "申万板块": 180, "板块广度": 240,
+    "板块两融": 480, "申万历史(6日)": 480, "市场层": 180, "板块层": 180, "板块面板": 120,
+}
+
+
+def run(args, label, timeout=None):
+    timeout = timeout or STEP_TIMEOUT.get(label, 300)
     t0 = dt.datetime.now()
     try:
         r = subprocess.run([PY] + args, cwd=ROOT, capture_output=True, text=True,
                            encoding="utf-8", timeout=timeout)
         ok = r.returncode == 0
+        # 每日diff 返回非零表示"发现跳变告警"，不是执行失败
+        _warn = (label == "每日diff" and r.returncode != 0)
         tail = (r.stdout or "").strip().splitlines()
         note = tail[-1][:80] if tail else ("失败" if not ok else "")
-        print(f"{'✓' if ok else '✗'} {label:<10}{(dt.datetime.now()-t0).total_seconds():>5.1f}s  {note}")
+        print(f"{'✓' if ok else ('⚠' if _warn else '✗')} {label:<10}{(dt.datetime.now()-t0).total_seconds():>5.1f}s  {note}")
         return ok
     except subprocess.TimeoutExpired:
         print(f"✗ {label:<10}超时 {timeout}s")
@@ -84,6 +96,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--sectors", action="store_true",
+                    help="同时更新板块层（默认只更新市场层）")
+    ap.add_argument("--skip-sectors", action="store_true",
+                    help="跳过板块层（申万面板/广度/两融/板块页/面板）：省约 3 分钟，板块数据保持上次状态")
     a = ap.parse_args()
 
     yes, why = need_refresh(a.force)
@@ -106,6 +122,10 @@ def main():
         (["scripts/state.py", "--layer", "sector", "--write", "--archive", "--all-sectors"], "板块层"),
         (["scripts/sector_dashboard.py"], "板块面板"),
     ]
+    if not a.sectors:
+        _SKIP = {"申万板块", "板块广度", "板块两融", "板块层", "板块面板", "申万历史(6日)"}
+        steps = [(c, n) for (c, n) in steps if n not in _SKIP]
+        print("[默认市场层] 跳过板块层（板块数据保持上次状态；需要时加 --sectors）")
     # 申万历史回补：官方日线滞后约 6 个交易日，6 天内跑一次就够（全量约 100 秒）
     _stamp = os.path.join(ROOT, "data", "sw", ".last_backfill")
     _need = True

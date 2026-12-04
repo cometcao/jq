@@ -68,6 +68,16 @@ def have_dates(iid):
     return out
 
 
+def _first_dates():
+    """每个序列的最早期次：早于它的日期不算缺口（序列建库前不可能有数据）。"""
+    out = {}
+    for iid in BACKFILL:
+        hs = have_dates(iid)
+        if hs:
+            out[iid] = min(hs)
+    return out
+
+
 def gaps(ref_days, allow_lag=0):
     """每序列缺哪些参照日。allow_lag=1 表示 T+1 披露的序列允许缺最后一天。"""
     res = {}
@@ -93,10 +103,15 @@ def main():
         return 1
     # 两融类 T+1：最新一天允许缺席
     lag1 = {"MKT_MARGIN_BAL", "MKT_MARGIN_BAL_SZ", "RTL_MARGIN_INVESTORS", "MKT_MARGIN_COLLATERAL"}
+    # 当天（ref[-1]）一律视为"待刷新"而不是缺口：刷新会把当天数写进 history。
+    # 否则每次 daily 都会先把每个序列全量回补一遍（2026-12-04：17 分钟纯浪费）。
+    _today = ref[-1]
+    _first = _first_dates()
     before = {}
     for iid in BACKFILL:
         hs = have_dates(iid)
-        r = ref[:-1] if iid in lag1 else ref
+        end = -1 if iid in lag1 else -1
+        r = [d for d in ref[:end] if d < _today and d >= _first.get(iid, "0000")]
         miss = [d for d in r if d not in hs]
         if miss:
             before[iid] = miss
@@ -138,7 +153,7 @@ def main():
     after = {}
     for iid in BACKFILL:
         hs = have_dates(iid)
-        r = ref[:-1] if iid in lag1 else ref
+        r = [d for d in ref[:-1] if d < _today and d >= _first.get(iid, "0000")]
         miss = [d for d in r if d not in hs]
         if miss:
             after[iid] = miss

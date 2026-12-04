@@ -553,7 +553,7 @@ def fetch_report_season(today, horizon, period=None):
     return out[:20]
 
 
-def collect(today, horizon):
+def collect(today, horizon, company=False):
     events, errors = [], []
     tasks = [("统计局日程", lambda: fetch_stats_schedule(today, horizon)),
              ("央行新闻", lambda: fetch_news_list(PBC_URL, "中国人民银行", today, horizon)),
@@ -563,8 +563,11 @@ def collect(today, horizon):
              ("限售解禁", lambda: fetch_restricted_release(today, horizon)),
              ("定期报告", lambda: fetch_report_season(today, horizon))]
     tasks += [(issuer, (lambda i=issuer, u=url: fetch_dept_news(i, u, today, horizon))) for issuer, url in DEPT_SOURCES]
-    tasks += [(f"巨潮·{kw}", (lambda k=kw, t=et: fetch_cninfo(k, t, today, horizon))) for kw, et in CNINFO_KEYWORDS]
-    tasks += [("巨潮·板块", lambda: fetch_cninfo_sector(today, horizon))]
+    if company:
+        # 巨潮检索（8 个关键词 × 分页）约 4 分钟，且产出的是个股/板块公告，
+        # 与市场层日历无关 → 默认不跑，需要时加 --company（2026-12-04 提速）
+        tasks += [(f"巨潮·{kw}", (lambda k=kw, t=et: fetch_cninfo(k, t, today, horizon))) for kw, et in CNINFO_KEYWORDS]
+        tasks += [("巨潮·板块", lambda: fetch_cninfo_sector(today, horizon))]
     for name, fn in tasks:
         try:
             got = fn()
@@ -602,13 +605,15 @@ def collect(today, horizon):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=30)
+    ap.add_argument("--company", action="store_true",
+                    help="同时抓巨潮个股/板块公告（约 4 分钟；默认不跑，只跑官方日历与宏观源）")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--write", action="store_true")
     a = ap.parse_args()
 
     as_of = latest_trade_day()
     today = dt.date.fromisoformat(as_of)
-    events, errors = collect(today, a.days)
+    events, errors = collect(today, a.days, company=a.company)
 
     records = _dedupe_events([to_event_record(e) for e in events])
     verrs = validate_events(records)

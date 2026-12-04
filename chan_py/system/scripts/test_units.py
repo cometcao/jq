@@ -993,6 +993,8 @@ def unit_crosslayer_truth():
     panels = sorted(_g.glob(os.path.join(ROOT, "data", "sw", "daily", "*.json")))
     panel = load(panels[-1], {}) or {}
     day = panel.get("date")
+    if day and day != (st.get("as_of") or "")[:10]:
+        return          # 板块层按需更新，面板不同日不做份额比对
     amt = {x.get("name"): (x.get("amount") or 0) for x in (panel.get("sectors") or [])}
     bad2 = []
     for fp in _g.glob(os.path.join(ROOT, "reports", f"{day}-sector-*-state.md")):

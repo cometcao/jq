@@ -500,12 +500,101 @@ def backfill_turnover_official(days=20):
     return len(out)
 
 
+def have_dates(iid):
+    """该序列已有的数据期集合。"""
+    fp = os.path.join(OUT, f"{iid}.jsonl")
+    out = set()
+    if not os.path.exists(fp):
+        return out
+    for line in io.open(fp, encoding="utf-8").read().splitlines():
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except Exception:
+            continue
+        d = (r.get("data_period") or "")[:10]
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", d):
+            out.add(d)
+    return out
+
+
+def fill_recent_gaps(days=10):
+    """只补最近 N 个自然日里缺的交易日：每个序列最多联网一次。
+
+    与 --fetch 全量回补的区别：不重拉 60~120 天历史，命中即停。
+    """
+    import datetime as _dt
+    today = _dt.date.today()
+    ref = []
+    for i in range(days):
+        d = today - _dt.timedelta(days=i)
+        if d.weekday() < 5:
+            ref.append(d.isoformat())
+    ref.sort()
+    plan = {
+        "MKT_TURNOVER": lambda: backfill_turnover_official(),
+        "MKT_DR007": lambda: backfill_dr007(3),
+        "MKT_CGB10Y": lambda: backfill_cgb(days=max(10, days)),
+        "MKT_MARGIN_BAL": lambda: backfill_margin(60),
+        "MKT_MARGIN_BAL_SZ": lambda: backfill_margin_sz(),
+        "RTL_MARGIN_INVESTORS": lambda: backfill_margin_inv(60),
+        "MKT_MARGIN_COLLATERAL": lambda: backfill_collateral(),
+    }
+    lag1 = {"MKT_MARGIN_BAL", "MKT_MARGIN_BAL_SZ", "RTL_MARGIN_INVESTORS", "MKT_MARGIN_COLLATERAL"}
+    n = 0
+    for iid, fn in plan.items():
+        hs = have_dates(iid)
+        if not hs:
+            continue
+        first = min(hs)
+        want = [d for d in ref[:-1] if d >= first and d < ref[-1]]
+        miss = [d for d in want if d not in hs]
+        if not miss:
+            continue
+        n += 1
+        try:
+            fn()
+            now = have_dates(iid)
+            left = [d for d in miss if d not in now]
+            print(f"   {iid:<24} 补 {len(miss) - len(left)}/{len(miss)} 天" + (f"，仍缺 {left[-3:]}" if left else ""))
+        except Exception as e:
+            print(f"   {iid:<24} 回补失败：{type(e).__name__}: {str(e)[:50]}")
+    return n
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rings", default="C1,C2,C3,C4,C5,C6")
     ap.add_argument("--full", action="store_true", help="重写而非增量合并")
+    ap.add_argument("--fetch", action="store_true",
+                    help="联网全量回补（很慢：每个序列都重拉 60~120 天）。默认只做本地追加 + 补最近缺口")
     global FULL
     a = ap.parse_args()
+
+    # 快路径（默认）：只把 facts 追加进 history，并补最近 10 个交易日缺口，不联网全量重拉。
+    # 2026-12-04 事故：history.py 每次刷新都跑全部 backfill_*（7 个序列 × 60~120 天联网），
+    # 单步 >300s 被超时杀掉 → 数据没进来、流程却显示"完成"。
+    if not a.fetch:
+        import datetime as _dt
+        cutoff = (_dt.date.today() - _dt.timedelta(days=10)).isoformat()
+        added = 0
+        for iid in set([v[0] for v in TASKS.values()]) | {i for i, _ in EXTRA_TASKS} | {"MKT_CGB10Y", "MKT_MARGIN_BAL_SZ", "MKT_TURNOVER", "MKT_MMF_SCALE"}:
+            try:
+                append_from_facts(iid)
+                got = have_dates(iid)
+                print(f"   {iid:<24} 本地追加完成（现有 {len(got)} 期）")
+            except Exception as e:
+                print(f"   {iid:<24} 跳过：{type(e).__name__}: {str(e)[:50]}")
+        # 只补最近缺口（缺失的交易日），逐个序列单次联网
+        try:
+            gap_n = fill_recent_gaps(days=10)
+            print(f"近期缺口回补：{gap_n} 个序列")
+        except Exception as e:
+            print(f"近期缺口回补失败：{type(e).__name__}: {str(e)[:60]}")
+        print("产物:", os.path.relpath(OUT, ROOT), "（快路径；--fetch 可全量回补）")
+        return 0
+
     for ring in a.rings.split(","):
         ring = ring.strip()
         if ring not in TASKS:
