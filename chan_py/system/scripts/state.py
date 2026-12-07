@@ -822,6 +822,54 @@ def _hist(iid, tail=60):
     return [(r["data_period"], r["value"]) for r in rows][-tail:]
 
 
+def _shape_of(iid):
+    """序列形态（与卡片同源）：'水位' / '增速' / '较均值'。
+
+    累积型指标（两融投资者户数等单调上行）按水位读会"永远处 N 期最高"，没有信息量；
+    这类指标必须与卡片同口径，改报增速与该增速的分位。
+    """
+    vals = [v for _, v in _hist(iid, 400) if v is not None]
+    if len(vals) < 3:
+        return "水位", vals
+    try:
+        import importlib, sys as _sys
+        _m = _sys.modules.get("card") or importlib.import_module("card")
+        return _m.detect_visual(iid, vals)[0], vals
+    except Exception:
+        return "水位", vals
+
+
+def pos_growth(iid, w=20):
+    """累积型指标的"增速"分位：先算逐期增速序列，再取当前位置。"""
+    vals = [v for _, v in _hist(iid, 400) if v is not None]
+    if len(vals) < w + 2:
+        return None
+    gs = [((vals[i] / vals[i - w] - 1) * 100) if vals[i - w] else None for i in range(w, len(vals))]
+    gs = [g for g in gs if g is not None]
+    if len(gs) < 3:
+        return None
+    cur, lo, hi = gs[-1], min(gs), max(gs)
+    if hi == lo:
+        return 50.0
+    return max(0.0, min(100.0, (cur - lo) / (hi - lo) * 100))
+
+
+def _position_phrase(pos_pct, n, kind="水位"):
+    """分位→中文：只有两端才说"最高/最低"（48% 位不是高位）。"""
+    if pos_pct is None:
+        return ""
+    tag = "增速 " if kind == "增速" else ""
+    if pos_pct >= 90:
+        return f"，{tag}{n} 期最高档（{pos_pct:.0f}% 位）"
+    if pos_pct >= 80:
+        return f"，{tag}{n} 期偏高（{pos_pct:.0f}% 位）"
+    if pos_pct <= 10:
+        return f"，{tag}{n} 期最低档（{pos_pct:.0f}% 位）"
+    if pos_pct <= 20:
+        return f"，{tag}{n} 期偏低（{pos_pct:.0f}% 位）"
+    return f"，{tag}{n} 期 {pos_pct:.0f}% 位"
+
+
 def ring_readings(as_of):
     """每环一句「读法」：先说数字与位置，再说这些数字在钱上意味着什么。
 
@@ -871,7 +919,7 @@ def ring_readings(as_of):
         p = _pos_of(sp_)
         sp = dr - ty
         head = (f"短端 {dr:.2f}%、长端 {ty:.2f}%，长端只比短端高 {abs(sp)*100:.0f}bp"
-                + (f"（51 期 {p:.0f}% 高位）" if p is not None else ""))
+                + (f"（51 期 {p:.0f}% 位）" if p is not None else ""))
         if abs(sp) < 0.05:
             tail = f"期限补偿仅 {abs(sp)*100:.0f}bp，两头接近同价"
         elif sp > 0:
@@ -889,9 +937,9 @@ def ring_readings(as_of):
         pv = prev("MKT_MARGIN_BAL")
         trend = ("借钱的人在减少" if (pv is not None and mb < pv) else
                  ("借钱的人在增加" if (pv is not None and mb > pv) else "借钱的人没有变化"))
-        out["C4"] = (f"融资余额 {mb:.0f} 亿" + (f"，处 60 期最低" if pm is not None and pm < 5 else "")
+        out["C4"] = (f"融资余额 {mb:.0f} 亿" + _position_phrase(pm, 60, "水位")
                      + f"；抵押品 {co/10000:.2f} 万亿，余额占抵押品的 {mb/co*100:.2f}%"
-                     + (f"，处 60 期最高" if pr is not None and pr > 95 else "")
+                     + _position_phrase(pr, 60, "水位")
                      + f"。{trend}；抵押品降幅与融资余额降幅的对比见上行（{mb:,.0f} 亿 ÷ {co/10000:.2f} 万亿）。")
 
     inv, lhb = g("RTL_MARGIN_INVESTORS"), g("INST_LHB_NET")
@@ -900,7 +948,16 @@ def ring_readings(as_of):
         pvi = prev("RTL_MARGIN_INVESTORS")
         inv_txt = ("还在增加" if (pvi is not None and inv > pvi) else
                    ("在减少" if (pvi is not None and inv < pvi) else "持平"))
-        head = f"两融开户 {inv:.2f} 万户" + (f"，处 60 期最高" if pi is not None and pi > 95 else "")
+        _shape, _vals = _shape_of("RTL_MARGIN_INVESTORS")
+        if _shape == "增速" and len(_vals) >= 4:
+            # 累积型：水位"永远最高"，只报增速与增速分位（与卡片口径一致）
+            _w = min(20, max(1, len(_vals) // 2))
+            _g = ((_vals[-1] / _vals[-1 - _w] - 1) * 100) if _vals[-1 - _w] else None
+            _gp = pos_growth("RTL_MARGIN_INVESTORS", _w)
+            head = (f"两融开户 {inv:.2f} 万户" + (f"，近 {_w} 期增速 {_g:+.2f}%" if _g is not None else "")
+                    + _position_phrase(_gp, _w, "增速"))
+        else:
+            head = f"两融开户 {inv:.2f} 万户" + _position_phrase(pi, 60, "水位")
         tail = f"，且{inv_txt}"
         if lhb is not None:
             tail += ("；机构席位 7 日净卖 " + f"{abs(lhb):.2f} 亿") if lhb < 0 else ("；机构席位 7 日净买 " + f"{abs(lhb):.2f} 亿")
@@ -1425,6 +1482,17 @@ def _all_sector_names():
 
 
 def _write_sector_page(as_of, body, sector):
+    # 写新页前先归档同板块的其他日期页：板块层按需更新，旧页会冒充"最新"
+    try:
+        for _old in glob.glob(os.path.join(ROOT, "reports", "????-??-??-sector-*-state.md")):
+            _b = os.path.basename(_old)
+            if _b[11:].startswith(sector) and _b[:10] != as_of:
+                _arch = os.path.join(ROOT, "reports", "sector-archive")
+                os.makedirs(_arch, exist_ok=True)
+                import shutil as _sh
+                _sh.move(_old, os.path.join(_arch, _b))
+    except Exception:
+        pass
     """写单个板块页（与主流程同格式），供 --all-sectors 批量刷新。"""
     os.makedirs(REPORTS, exist_ok=True)
     head = f"as-of {as_of}（最新交易日；板块层 · 目标板块：{sector}；行内 * 表示数据期早于 as-of）"
@@ -1446,7 +1514,9 @@ def build_sector(policy, sector=None, replay=None):
     # as-of 取「申万日面板最新日期」，与 C6 用的指数行情同源；facts 可能还在 T+1
     _panels = sorted(glob.glob(os.path.join(ROOT, "data", "sw", "daily", "*.json")))
     _panel_day = os.path.basename(_panels[-1])[:10] if _panels else ""
-    as_of = max([x for x in (_panel_day, period("SECTOR_PCT") or "", period("SECTOR_AMT") or "") if x])
+    # as-of 必须锚在**面板日**：板块层按需更新，会落后市场层；拿事实期往前推会造出
+    # "as-of 12-07 但 C3 用 12-03 面板"的错配，也会让"as-of = 面板日"的断言失效。
+    as_of = _panel_day or max([x for x in (period("SECTOR_PCT") or "", period("SECTOR_AMT") or "") if x])
     rings = [Ring("C1", "行业政策"), Ring("C2", "供给份额"), Ring("C3", "相对贵贱"),
              Ring("C4", "杠杆与资金池"), Ring("C5", "主体行为"), Ring("C6", "结果")]
 
@@ -1554,20 +1624,31 @@ def build_sector(policy, sector=None, replay=None):
         _mkt_pe = None
     if v3 is None:
         # 回退：申万面板 pe_ttm ÷ 沪深300 PE（同一来源口径，标注清楚）
-        _sec_pe = None
-        try:
-            _fp = os.path.join(ROOT, "data", "sw", "daily", f"{as_of}.json")
-            _d = json.load(io.open(_fp, encoding="utf-8"))
+        _sec_pe, _panel_day = None, None
+        # 板块层按需更新：as_of 当天可能没有面板，退回"最新可得面板"，
+        # 并把面板日期写进证据行（不能拿 as_of 冒充，也不能因缺当天面板就判不可读）
+        _cands = [os.path.join(ROOT, "data", "sw", "daily", f"{as_of}.json")]
+        _all = sorted(glob.glob(os.path.join(ROOT, "data", "sw", "daily", "*.json")))
+        if _all:
+            _cands.append(_all[-1])
+        for _fp in _cands:
+            if not os.path.exists(_fp):
+                continue
+            try:
+                _d = json.load(io.open(_fp, encoding="utf-8"))
+            except Exception:
+                continue
             for _r in (_d.get("sectors") or []):
-                if _r.get("name") == sector:
+                if _r.get("name") == sector and _r.get("pe_ttm"):
                     _sec_pe = _r.get("pe_ttm")
+                    _panel_day = (_d.get("date") or os.path.basename(_fp)[:10])
                     break
-        except Exception:
-            _sec_pe = None
+            if _sec_pe:
+                break
         _mk = _mkt_pe
         if _sec_pe and _mk:
             v3 = _sec_pe / _mk
-            _sv = {"sec_pe": _sec_pe, "mkt_pe": _mk, "ratio": v3, "period": as_of}
+            _sv = {"sec_pe": _sec_pe, "mkt_pe": _mk, "ratio": v3, "period": _panel_day}
     if v3 is not None:
         word = "偏贵" if v3 > 1 else ("偏便宜" if v3 < 1 else "不变")
         _rd_data.update({"ratio": v3, "sec_pe": _sv["sec_pe"]})
@@ -1699,7 +1780,9 @@ def build_sector(policy, sector=None, replay=None):
     daily = [period(i) for i in ("SECTOR_PCT", "SECTOR_BREADTH", "SECTOR_AMT") if period(i)]
     if sw_panel and sw_panel.get("date"):
         daily.append(sw_panel["date"])
-    as_of = replay or (max(daily) if daily else "不可用")
+    # 板块层 as-of 一律锚在**申万面板日**：面板不更新（按需刷新）时，页面必须显示滞后的日期，
+    # 不能拿 SECTOR_PCT/SECTOR_BREADTH 的日频事实把 as-of 顶到最新交易日（否则 C2/C3 与 as-of 错配）。
+    as_of = replay or (_panel_day if _panel_day else (max(daily) if daily else "不可用"))
     normalize_dates(rings, as_of)
     body = "\n".join("\n".join(r_.lines) for r_ in rings)
     # 板块层也带链条完整性

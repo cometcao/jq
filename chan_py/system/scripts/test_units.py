@@ -1138,6 +1138,21 @@ def unit_spark_thinned():
     ck("状态卡体积 ≤ 16k 字符", len(h) <= 16000, str(len(h)))
 
 
+def unit_cumulative_reading():
+    """累积型指标的读法必须用增速，不得写"处 60 期最高"（V2.161.0）。"""
+    import re as _re, io as _io
+    t = _io.open(os.path.join(ROOT, "reports", "2026-12-07-market-state.md"), encoding="utf-8").read()
+    i = t.find("读法")
+    seg = t[i:i + 3000]
+    c5 = next((l for l in seg.splitlines() if l.strip().startswith("- C5")), "")
+    ck("C5 用增速口径", "期增速" in c5, c5[:90])
+    ck("C5 不再写「处 60 期最高」", "处 60 期最高" not in c5, c5[:90])
+    ck("C5 给出增速分位", bool(_re.search(r"增速 \d+ 期", c5)), c5[:90])
+    # 分位措辞：48% 之类中间位置不得写"高位"
+    bad = [l for l in seg.splitlines() if "高位" in l and bool(_re.search(r"（\d+ 期 [1-7]\d% 高位）", l))]
+    ck("中间分位不写高位", not bad, str(bad[:1]))
+
+
 def main():
     verbose = "-v" in sys.argv
     for fn in (unit_card_fmt, unit_card_delta, unit_card_pos_spark, unit_events_info_level,
@@ -1147,7 +1162,7 @@ def main():
                unit_turnover_provider, unit_tsf_caliber, unit_event_links,
                unit_sector_c2_fresh, unit_prev_period_correct, unit_no_old_turnover_name, unit_card_series_units,
                unit_network_fallback, unit_time_edges, unit_event_rules,
-               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage, unit_spark_thinned):
+               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage, unit_spark_thinned, unit_cumulative_reading):
         try:
             fn()
         except Exception as e:
