@@ -1290,6 +1290,9 @@ def call_kwargs(spec, as_of):
     return {}
 
 
+_failed_today = set()
+
+
 def fetch_one(spec, args, as_of):
     if spec.get("manual"):
         m = read_manual(spec["id"])
@@ -1594,6 +1597,7 @@ def main():
     args = ap.parse_args()
 
     # 今日已失败的指标集合：当日只试 1 次（失败重试 3 次是白白耗时）
+    global _failed_today
     _failed_today = set()
     try:
         for _r in load_skips():
