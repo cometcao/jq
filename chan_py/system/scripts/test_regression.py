@@ -699,9 +699,83 @@ def t37():
     check("T37b", "台账写明拦截方式与失败表现", t.count("|") > 40)
 
 
+# ---------------------------------------------------------------- T38 卡片交付通道
+def t38():
+    """2026-12-09：卡片两次被贴成源码。
+
+    第一次套了 ```html 围栏 → 显示源码；第二次不套围栏直接贴 → 仍然显示源码。
+    根因是通道错：本 GUI 的 Markdown 管道把 HTML 转义成纯文本，卡片必须走
+    render_ui 的 html 块。这条断言把"贴出去那一版能不能渲染"变成机械判定。
+    """
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    try:
+        import card_blocks as CB
+    except Exception as e:
+        return check("T38", "交付通道脚本可导入", False, f"{type(e).__name__}: {e}")
+
+    # 1 画框参数单一来源
+    fp = os.path.join(ROOT, "data", "card_frame.json")
+    cfg = load_json(fp, None)
+    check("T38a", "画框参数由 data/card_frame.json 唯一提供", bool(cfg and cfg.get("frames")),
+          "" if cfg else "缺文件")
+    if not cfg:
+        return
+
+    # 2 两块都能生成且通过契约（含 overflow:auto 防裁切、内层逐字相同）
+    for key in ("market", "events"):
+        try:
+            res = CB.build(key, cfg)
+        except Exception as e:
+            check(f"T38b-{key}", f"{key} 块可生成", False, f"{type(e).__name__}: {e}")
+            continue
+        issues = CB.validate(key, res, cfg)
+        check(f"T38b-{key}", f"{key} 块通过交付契约", not issues, "；".join(issues)[:90])
+        # 3 体积必须低于 render_ui 的 html 上限（超了会被截断成半张卡）
+        mx = (cfg.get("limits") or {}).get("max_html_chars", 20000)
+        check(f"T38c-{key}", f"{key} 块长度 ≤ {mx}", res["meta"]["html_chars"] <= mx,
+              f"{res['meta']['html_chars']} 字符")
+        # 4 zoom 不许放大（放大必然裁切）
+        z = ((cfg.get("frames") or {}).get(key) or {}).get("zoom")
+        check(f"T38d-{key}", f"{key} zoom ∈ (0,1]", isinstance(z, (int, float)) and 0 < z <= 1,
+              str(z))
+
+    # 5 禁止"同一张卡两个哈希"：块里的 sha 必须等于 reports/card-hashes.json
+    hashes = load_json(os.path.join(ROOT, "reports", "card-hashes.json"), {}) or {}
+    for key, fn in (("market", "card-market.html"), ("events", "card-events.html")):
+        if fn not in hashes:
+            continue
+        try:
+            got = CB.build(key, cfg)["meta"]["card_sha256"]
+        except Exception:
+            continue
+        check(f"T38e-{key}", f"{key} 哈希与 card-hashes.json 同源",
+              got == hashes[fn]["sha256"], f"{got} vs {hashes[fn]['sha256']}")
+
+    # 6 规则文档必须写明通道（否则下一天又退回"贴原文"）
+    sk = os.path.join(ROOT, "dist", "market-state", "SKILL.md")
+    if os.path.exists(sk):
+        s = io.open(sk, encoding="utf-8").read()
+        # 文档里写成 `render_ui` 的 `html` 块，比较前先去掉反引号，避免被排版绊倒
+        sn = s.replace("`", "")
+        check("T38f", "SKILL 写明走 render_ui 的 html 块",
+              "render_ui" in sn and "html 块" in sn)
+        check("T38g", "SKILL 禁止把卡片 HTML 原文贴进正文",
+              "禁止" in s and "源码" in s)
+
+    # 7 交付器不得再给出诱导贴原文的提示
+    dv = io.open(os.path.join(ROOT, "scripts", "deliver.py"), encoding="utf-8").read()
+    check("T38h", "deliver.py 不再输出「状态卡：<文件路径>」式提示",
+          "状态卡：reports/card-market.html" not in dv)
+
+    # 8 台账必须登记这一类（否则"修了但没登记"= 下次照旧）
+    lz = io.open(os.path.join(ROOT, "docs", "13_重复问题台账.md"), encoding="utf-8").read()
+    check("T38i", "台账已登记「贴错通道 → 卡片变源码」",
+          "贴错通道" in lz and "render_ui" in lz)
+
+
 def main():
     verbose = "-v" in sys.argv
-    for fn in (t01, t02, t03, t04, t05, t06, t08, t09, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27, t28, t29, t30, t31, t32, t33, t34, t35, t36, t37):
+    for fn in (t01, t02, t03, t04, t05, t06, t08, t09, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27, t28, t29, t30, t31, t32, t33, t34, t35, t36, t37, t38):
         try:
             fn()
         except Exception as e:

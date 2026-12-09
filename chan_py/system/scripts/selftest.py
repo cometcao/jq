@@ -107,6 +107,13 @@ def main():
         io.open(hj, "w", encoding="utf-8").write(json.dumps(hashes, ensure_ascii=False, indent=2))
     add("卡片哈希已记录（交付自证）", len(hashes) == 2, ", ".join(f"{k}:{v['sha256']}" for k, v in hashes.items()))
 
+    # 4e 交付通道（V2.162.0）：两张卡必须能转成 render_ui 的 html 块
+    #    本 GUI 的 Markdown 管道会把 HTML 转义成纯文本 ⇒ 贴原文必然显示成源码。
+    #    这里拦的是"贴出去的那一版能不能渲染"，不是"卡片文件对不对"。
+    r = run([os.path.join(ROOT, "scripts", "card_blocks.py"), "--check", "--quiet"], 120)
+    add("交付块可生成且不裁切（render_ui html 块）", r.returncode == 0,
+        (r.stdout or r.stderr or "").strip()[:80])
+
     # 5 契约
     ck = os.path.join(ROOT, "dist", "market-state", "check.py")
     for label, args in (

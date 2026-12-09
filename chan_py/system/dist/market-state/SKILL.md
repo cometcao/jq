@@ -5,24 +5,29 @@ description: Use when the user asks what the market or a sector looks like right
 
 # market-state · 市场状态
 
-> **规则版本 V2.161.0**（与 `docs/` 同步；改规则须同时升此版本，并在 CHANGELOG 记一条）
+> **规则版本 V2.162.0**（与 `docs/` 同步；改规则须同时升此版本，并在 CHANGELOG 记一条）
 
 把当前数据压缩成 **六环 + 证据行** 的客观状态描述。
+
+> **交付通道（V2.162.0 起）**：两张卡必须走 `render_ui` 的 `html` 块渲染，
+> **禁止把卡片 HTML 原文贴进正文**——本 GUI 会把 HTML 转义成纯文本，贴原文必显示成源码。
+> 画框参数用 `python scripts/card_blocks.py --print`。
 
 ## 每日运行（一条命令）
 
 ```
-python scripts/daily.py        # 20:30 后；补缺口 → 刷新 → 两层状态 → 两张卡 → 自检 → 指纹
-python scripts/show_cards.py   # 交付时只允许从这里原样复制卡片
-python scripts/catchup.py      # 漏跑后补齐（自动找缺口）
+python scripts/daily.py            # 20:30 后；补缺口 → 刷新 → 两层状态 → 两张卡 → 自检 → 指纹
+python scripts/card_blocks.py --print   # 交付时只允许从这里取画框参数（height/zoom/wrapper）
+python scripts/deliver.py --md     # 总结陈词（机器生成，禁止手写）
+python scripts/catchup.py          # 漏跑后补齐（自动找缺口）
 ```
 
 ## 交付：三段式（硬规则）
 
 回答"市场状态"必须**同一轮**给出三段，缺一即违例：
 
-1. **状态卡** — `reports/card-market.html` 原样
-2. **事件卡** — `reports/card-events.html` 原样
+1. **状态卡** — 经 `render_ui` 的 `html` 块渲染（参数由 `scripts/card_blocks.py --print` 给出）
+2. **事件卡** — 同上
 3. **总结陈词** — 用 `python scripts/deliver.py --md` 生成，五小节固定：
    六环证据行 / 比价 / 资金在干什么（读法）/ 接下来的节点 / 口径提醒
 
@@ -31,29 +36,48 @@ python scripts/catchup.py      # 漏跑后补齐（自动找缺口）
 
 ## 交付：两卡同轮（硬规则）
 
-回答"市场状态"必须**在同一轮回复里**按顺序贴出：
+回答"市场状态"必须在**同一轮回复里**按顺序给出：
 
-1. `reports/card-market.html`（状态卡）
-2. `reports/card-events.html`（事件卡）
+1. 状态卡（`render_ui` 的 `html` 块，内容取自 `reports/card-market.html`）
+2. 事件卡（`render_ui` 的 `html` 块，内容取自 `reports/card-events.html`）
 
 不得只发其中一张、不得把它们拆到两轮、不得用手写 HTML 代替。
-`python scripts/show_cards.py` 一次打印两张；单轮输出超限时**先发状态卡、下一轮立刻补事件卡**，
-并在同一轮说明"事件卡下一轮补"。这条来自 2026-12-04 用户明确要求。
+单轮输出超限时**先发状态卡、下一轮立刻补事件卡**，并在同一轮说明"事件卡下一轮补"。
+这条来自 2026-12-04 用户明确要求。
+
+## 卡片交付硬规则（V2.162.0 · 通道已改）
+
+**卡片只能走 `render_ui` 的 `html` 块交付，禁止把卡片 HTML 原文贴进正文。**
+
+判据与理由（2026-12-09 连续两次事故）：
+
+- 第一次把卡片原文套进 ```` ```html ```` 围栏 → 用户："为何卡片显示的是源代码？"
+- 第二次去掉围栏、原文直贴 → 用户："还是代码啊，为啥不能直接显示？"
+- 根因**不在卡片内容，在通道**：本 GUI 的 Markdown 管道会把 HTML **转义成纯文本**，
+  无论加不加围栏、内容是否逐字一致，贴进正文就一定是源码。
+- 可用通道：`render_ui` 的 `html` 块 —— 沙箱 iframe，注入 `--dsw-alias-*` 主题变量，
+  正是卡片 CSS 使用的那套变量。
+
+交付动作固定为：
+
+```bash
+python scripts/card_blocks.py --print      # 打印两块的外层壳、height、zoom、元信息
+# 或 python scripts/deliver.py --card-blocks
+```
+
+- `height` / `zoom` / wrapper **只从 `data/card_frame.json` 取**，不许手估、不许手拼；
+- 卡片原文**逐字**取自 `reports/card-*.html`，只做前后包裹，不改一个字符；
+- wrapper 必须含 `overflow:auto`：这是结构性防裁切——`zoom` 即使估小了，也只会出现滚动条，
+  绝不会把内容裁掉（`height` 受 `render_ui` 上限 800px 约束，市场卡整卡约 905px，故 zoom 0.86）。
+
+历史教训（仍然有效）：早期事故是**手写/改写卡片**（把 `max-width:96px` 与网格末列 `1fr` 拼在一起、
+漏掉事件卡），导致"格式又变了""事件卡又消失了"——**都不是脚本的问题，是交付环节手写造成的**。
 
 ## 交付前必查（三步，缺一即违例）
 
-1. `python scripts/selftest.py` → **17 项全过**（含卡片契约、格式指纹、深度巡检）
+1. `python scripts/selftest.py` → **18 项全过**（含卡片契约、交付块契约、格式指纹、深度巡检）
 2. 看 `reports/card-hashes.json` → 两张卡 sha256 与字符数（贴出后自证未改）
-3. 回答里**两张卡都原样粘贴**；同时对照 `docs/13_重复问题台账.md`，确认没踩已登记的重复类别
-
-## 卡片交付硬规则（V2.161.0）
-
-**回答里的卡片必须原样粘贴 `reports/card-market.html` 与 `reports/card-events.html` 的文件内容**，
-禁止凭记忆重写、禁止"照着结构手打"、禁止只放一张。
-
-判据：粘贴的 HTML 与文件内容逐字相同（`check.py --card` 校验的是文件，不是你的粘贴版）。
-发生过的真实事故：手打时把 `max-width:96px` 与网格末列 `1fr` 拼在一起、漏掉事件卡，
-导致"格式又变了""事件卡又消失了"——**都不是脚本的问题，是交付环节手写造成的**。
+3. 回答里**两张卡都经 `render_ui` 渲染**；同时对照 `docs/13_重复问题台账.md`，确认没踩已登记的重复类别
 
 ## 运行位置（先读这一条）
 

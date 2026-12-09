@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把两张卡片文件原样打印出来（供直接复制粘贴，禁止任何改写）。
+"""把两张卡片文件原样打印出来（**对账用，不是交付通道**）。
+
+⚠️ V2.162.0 起：**不要把这个输出贴进回答**。
+本 GUI 的 Markdown 管道会把 HTML 转义成纯文本，贴原文一定显示成源码
+（2026-12-09 连续两次事故：套围栏是源码，不套围栏还是源码）。
+交付通道已改为 render_ui 的 html 块，画框参数由 scripts/card_blocks.py 给出：
+
+    python scripts/card_blocks.py --print    # 交付用这个
+    python scripts/show_cards.py             # 只在核对内容/哈希时用
 
 用法：
     python scripts/show_cards.py            # 两张都打印，带分隔标记
@@ -12,6 +20,9 @@
     2026-11-30 用户再次指出"卡片偏离约定格式"——原因是生成的文件对，
     但回答里被手写改成了表格/缩略图。交付环节无法用代码校验聊天内容，
     所以把它收敛成"一条命令打印、原样复制"，减少改写动机。
+
+    该补丁在 V2.162.0 被取代：**"原样复制原文"这条路在本 GUI 上不成立**，
+    改为"脚本出画框参数 + render_ui 渲染"（见 scripts/card_blocks.py）。
 """
 import hashlib
 import io

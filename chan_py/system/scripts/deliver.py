@@ -3,13 +3,18 @@
 """交付稿生成器：把「总结陈词」也交给机器出，避免我每天手写、写着写着就漏。
 
 用法：
-    python scripts/deliver.py            # 打印三段式交付稿（卡片路径 + 总结陈词）
+    python scripts/deliver.py            # 打印三段式交付稿（交付通道提示 + 总结陈词）
     python scripts/deliver.py --md       # 只打印总结陈词（Markdown）
+    python scripts/deliver.py --card-blocks   # 打印两张卡的外层壳与元信息（交付通道参数）
 
 三段式（V2.160.0 起为硬规则）：
     ① 状态卡 card-market.html
     ② 事件卡 card-events.html
     ③ 总结陈词：六环一句话 / 比价 / 资金在干什么 / 事件节点 / 口径提醒
+
+⚠️ V2.162.0 起 ①② 必须走 **render_ui 的 html 块**（沙箱 iframe），
+**不是把 HTML 原文贴进正文** —— 本 GUI 的 Markdown 管道会把 HTML 转义成纯文本，
+贴原文必然显示成源码（2026-12-09 两次踩）。参数由 scripts/card_blocks.py 生成。
 
 所有数字都从已落盘的 reports/state-market.json、reports/*-market-state.md、
 data/events/calendar-*.json、data/skips/<date>.jsonl 读取，不手写、不推断。
@@ -128,7 +133,20 @@ def caveats(st):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--md", action="store_true")
+    ap.add_argument("--card-blocks", action="store_true",
+                    help="打印两张卡的 render_ui html 块参数（交付通道）")
     a = ap.parse_args()
+
+    if a.card_blocks:
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import card_blocks as _cb
+        _saved = sys.argv
+        sys.argv = ["card_blocks.py", "--print"]   # card_blocks 自己解析 argv
+        try:
+            return _cb.main()
+        finally:
+            sys.argv = _saved
+
     st = state_json()
     as_of = st.get("as_of") or "—"
     lines = evidence_lines(st)
@@ -140,12 +158,16 @@ def main():
 
     out = []
     if not a.md:
-        out.append("① 状态卡：reports/card-market.html  "
-                   + (f"sha256 {hashes.get('card-market.html',{}).get('sha256','?')}"
-                      if hashes else ""))
-        out.append("② 事件卡：reports/card-events.html  "
-                   + (f"sha256 {hashes.get('card-events.html',{}).get('sha256','?')}"
-                      if hashes else ""))
+        _fr = (load(os.path.join(ROOT, "data", "card_frame.json"), {}) or {}).get("frames") or {}
+        for _n, _k, _f in (("①", "market", "card-market.html"), ("②", "events", "card-events.html")):
+            _sh = hashes.get(_f, {}).get("sha256", "?")
+            _cfg = _fr.get(_k) or {}
+            _tail = ""
+            if _cfg:
+                _tail = f"  height={_cfg.get('height')} zoom={_cfg.get('zoom')}"
+            out.append(f"{_n} {'状态卡' if _k == 'market' else '事件卡'} → render_ui 的 html 块"
+                       f"（**不要贴原文**）sha256 {_sh}{_tail}")
+        out.append("   画框参数：python scripts/card_blocks.py --print")
         out.append("")
     out.append(f"## 总结陈词 · as-of {as_of}")
     out.append("")
