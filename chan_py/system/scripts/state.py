@@ -1414,7 +1414,7 @@ def sector_readings(sector, rings_data):
             head += f"（{d.get('share_n', 0)} 期 {pos:.0f}% 位）"
         tail = ("钱分给它的比例在变多。" if (pv is not None and sh > pv + 0.05) else
                 ("钱分给它的比例在变少。" if (pv is not None and sh < pv - 0.05) else
-                 "钱分给它的比例没有明显变化。"))
+                 "钱分给它的比例变化在 ±0.05pp 以内。"))
         out["C2"] = head + "。" + tail
 
     # C3 贵贱

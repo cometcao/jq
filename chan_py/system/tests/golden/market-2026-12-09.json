@@ -1,0 +1,99 @@
+{
+  "as_of": "2026-12-09",
+  "note": "数值金标；每条含 derivation。",
+  "values": {
+    "MKT_M2_YOY": {
+      "value": 7.1,
+      "period": "2026-10-01",
+      "derivation": "央行"
+    },
+    "MKT_M1_YOY": {
+      "value": 4.4,
+      "period": "2026-10-01",
+      "derivation": "央行"
+    },
+    "MKT_RMB_LOAN_YOY": {
+      "value": 4.7,
+      "period": "2026-10-01",
+      "derivation": "央行"
+    },
+    "MKT_DR007": {
+      "value": 1.26,
+      "period": "2026-12-09",
+      "derivation": "货币网(B)"
+    },
+    "MKT_CGB10Y": {
+      "value": 1.5368,
+      "period": "2026-12-09",
+      "derivation": "中债(B)"
+    },
+    "MKT_MARGIN_BAL": {
+      "value": 21953.72,
+      "period": "2026-12-08",
+      "derivation": "两融汇总"
+    },
+    "MKT_MARGIN_BAL_SZ": {
+      "value": 10395.54,
+      "period": "2026-12-08",
+      "derivation": "深交所(B)"
+    },
+    "MKT_MARGIN_COLLATERAL": {
+      "value": 6.69,
+      "period": "2026-12-08",
+      "derivation": "担保物"
+    },
+    "MKT_MMF_SCALE": {
+      "value": 15.82,
+      "period": "2026-09-01",
+      "derivation": "中基协(B)"
+    },
+    "MKT_BREADTH": {
+      "value": 19.0,
+      "period": "2026-12-09",
+      "derivation": "乐咕"
+    },
+    "MKT_TURNOVER": {
+      "value": 14236.59,
+      "period": "2026-12-09",
+      "derivation": "交易所官方"
+    },
+    "SECTOR_AMT_CONC": {
+      "value": 33.1,
+      "period": "2026-12-09",
+      "derivation": "同花顺"
+    },
+    "INST_LHB_NET": {
+      "value": -6.13,
+      "period": "2026-12-09",
+      "derivation": "东财"
+    },
+    "INST_INSIDER_NET": {
+      "value": -296.0,
+      "period": "2026-12-09",
+      "derivation": "巨潮"
+    }
+  },
+  "derived": {
+    "剪刀差 M2−M1": {
+      "op": "diff",
+      "lhs": 7.1,
+      "rhs": 4.4,
+      "value": 2.7,
+      "tol": 0.02
+    },
+    "M2−贷款同比": {
+      "op": "diff",
+      "lhs": 7.1,
+      "rhs": 4.7,
+      "value": 2.4,
+      "tol": 0.02
+    },
+    "融资÷担保物": {
+      "op": "ratio",
+      "lhs": 21953.72,
+      "rhs": 66900.0,
+      "value": 32.82,
+      "tol": 0.4
+    }
+  }
+}

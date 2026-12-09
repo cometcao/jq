@@ -48,15 +48,17 @@ def unlock_passes(scope, turnover_yi, th=None):
     if mv is None:
         return True, None, None           # 取不到市值就不做过滤（宁可显示）
     ratio = (mv / turnover_yi * 100) if turnover_yi else None
+    # 规则是「≥200 亿 且 ≥1% 当日成交额」两者取较高门槛：
+    # 满足其一（or）会让成交额小的日子放进一堆小解禁（2026-12-09：154 亿被放进来）。
     ok = mv >= float(th["unlock_abs_yi"])
-    if not ok and ratio is not None:
+    if ok and ratio is not None:
         ok = ratio >= float(th["unlock_pct_of_turnover"])
     return ok, mv, ratio
 
 
 def rule_text(th=None):
     th = th or thresholds()
-    return f"解禁仅显示 ≥{th['unlock_abs_yi']:.0f} 亿或 ≥{th['unlock_pct_of_turnover']:.0f}% 当日成交额"
+    return f"解禁仅显示 ≥{th['unlock_abs_yi']:.0f} 亿且 ≥{th['unlock_pct_of_turnover']:.0f}% 当日成交额（取较高门槛）"
 
 
 def filter_events(events, turnover_yi, th=None):
