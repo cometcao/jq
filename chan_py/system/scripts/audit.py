@@ -437,7 +437,7 @@ def main():
     # 一致性（cache vs facts）
     try:
         import subprocess as _sp
-        _cc = _sp.run([sys.executable, os.path.join(ROOT, "scripts", "check_consistency.py")],
+        _cc = _sp.run([sys.executable, "-B", os.path.join(ROOT, "scripts", "check_consistency.py")],
                       capture_output=True, text=True, encoding="utf-8", timeout=120)
         print(_cc.stdout.strip().splitlines()[0] if _cc.stdout.strip() else "一致性：未执行")
     except Exception as e:

@@ -1153,6 +1153,30 @@ def unit_cumulative_reading():
     ck("中间分位不写高位", not bad, str(bad[:1]))
 
 
+def unit_no_bare_interpreter():
+    """子进程启动必须带 -B（防止 __pycache__ 踩坏交付前自检，V2.162.0）。
+
+    2026-12-10：refresh.py 漏 -B，13 个子步骤各写一次 .pyc，selftest 第 17 项必挂。
+    只修一处不够——这里做静态扫描，任何入口再裸写都当场失败。
+    """
+    import glob as _g, re as _re
+    bad = []
+    for fp in _g.glob(os.path.join(ROOT, "scripts", "*.py")):
+        if os.path.basename(fp) == "pyrun.py":
+            continue
+        for i, line in enumerate(io.open(fp, encoding="utf-8").read().splitlines(), 1):
+            if not _re.search(r"(subprocess|_sp)\.run\(\[(PY|sys\.executable)", line):
+                continue
+            if '"-B"' in line or "PYB" in line:
+                continue
+            bad.append(f"{os.path.basename(fp)}:{i}")
+    ck("子进程启动一律带 -B", not bad, str(bad[:4]))
+    ck("pyrun.py 提供统一入口", os.path.exists(os.path.join(ROOT, "scripts", "pyrun.py")))
+    # refresh.py 结尾必须有 __pycache__ 复查
+    rf = io.open(os.path.join(ROOT, "scripts", "refresh.py"), encoding="utf-8").read()
+    ck("refresh 跑完复查 __pycache__", "_check_no_pycache" in rf)
+
+
 def main():
     verbose = "-v" in sys.argv
     for fn in (unit_card_fmt, unit_card_delta, unit_card_pos_spark, unit_events_info_level,
@@ -1162,7 +1186,7 @@ def main():
                unit_turnover_provider, unit_tsf_caliber, unit_event_links,
                unit_sector_c2_fresh, unit_prev_period_correct, unit_no_old_turnover_name, unit_card_series_units,
                unit_network_fallback, unit_time_edges, unit_event_rules,
-               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage, unit_spark_thinned, unit_cumulative_reading):
+               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage, unit_spark_thinned, unit_cumulative_reading, unit_no_bare_interpreter):
         try:
             fn()
         except Exception as e:

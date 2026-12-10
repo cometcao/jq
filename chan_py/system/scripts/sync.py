@@ -27,7 +27,7 @@ PY = sys.executable
 
 def run(script, args=(), label=""):
     t0 = time.time()
-    r = subprocess.run([PY, os.path.join(ROOT, "scripts", script), *args],
+    r = subprocess.run([PY, "-B", os.path.join(ROOT, "scripts", script), *args],
                        capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
     ok = r.returncode == 0
     out = (r.stdout or "").strip().splitlines()

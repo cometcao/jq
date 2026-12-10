@@ -75,8 +75,9 @@ def run(args, label, timeout=None):
     timeout = timeout or STEP_TIMEOUT.get(label, 300)
     t0 = dt.datetime.now()
     try:
-        r = subprocess.run([PY] + args, cwd=ROOT, capture_output=True, text=True,
-                           encoding="utf-8", timeout=timeout)
+        r = subprocess.run([PY, "-B"] + args, cwd=ROOT, capture_output=True, text=True,
+                           encoding="utf-8", timeout=timeout,
+                           env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
         ok = r.returncode == 0
         # 每日diff 返回非零表示"发现跳变告警"，不是执行失败
         _warn = (label == "每日diff" and r.returncode != 0)
@@ -90,6 +91,25 @@ def run(args, label, timeout=None):
     except Exception as e:
         print(f"✗ {label:<10}{type(e).__name__}: {str(e)[:60]}")
         return False
+
+
+def _check_no_pycache():
+    """跑完所有子步骤后复查：scripts/__pycache__ 必须为空。
+
+    2026-12-10：子进程漏 -B 会在 scripts/ 落 .pyc，把交付前自检（第 17 项）踩坏。
+    这里做最后一道兜底：发现就删掉并报警（报警不是失败，避免阻断交付）。
+    """
+    d = os.path.join(ROOT, "scripts", "__pycache__")
+    if not os.path.isdir(d):
+        return 0
+    files = [f for f in os.listdir(d) if f.endswith(".pyc")]
+    if not files:
+        return 0
+    import shutil
+    shutil.rmtree(d, ignore_errors=True)
+    print(f"⚠ 子进程写了 {len(files)} 个 .pyc（已清理）：{', '.join(sorted(files)[:5])}"
+          "  ← 说明有入口漏了 -B，请用 scripts/pyrun.py")
+    return len(files)
 
 
 def main():
@@ -138,6 +158,7 @@ def main():
             _f.write(dt.datetime.now().isoformat(timespec="seconds"))
 
     ok_n = sum(1 for args, label in steps if run(args, label))
+    _check_no_pycache()
     print(f"[刷新完成] {ok_n}/{len(steps)} 步成功（失败步跳过后仍可出声，断点会在状态里标出）")
     return 0
 

@@ -56,6 +56,56 @@ selftest 17 → **18 项**；回归 93 → **106 条**（新增 T38 系列 13 �
 4. **板块层 C6 广度改用申万口径**，与 C6 涨跌、C2 份额同源同日。
 5. 修一处 f-string 里的字典属性访问错误（`r.breadth` → `r['breadth']`）。
 
+## V2.163.0（2026-12-10）· 修「交付前自检被交付流程自己踩坏」
+
+用户 BUG 报告：`refresh.py:78` 缺 `-B` → 子进程写字节码 → `selftest` 必然 exit 1。
+
+### 复现（确定性）
+
+```
+裸启动 python scripts/state.py --layer market --json
+→ scripts/__pycache__ 出现 card / compare / event_rules / fetch / units 五个 .pyc
+→ selftest 第 17 项「scripts 无 __pycache__」失败 → daily.py 以 exit 1 结束
+```
+
+潜伏原因：只要 refresh 真干活就必挂；12-09 两次都因 20 分钟内刚刷过而跳过 refresh，
+子进程没跑起来，所以没暴露。
+
+### 漏写点（共 9 处，不止 refresh.py）
+
+| 文件 | 处数 | 说明 |
+|---|---|---|
+| `refresh.py:78` | 1 | 拉起 13 个子步骤的主入口 |
+| `test_regression.py` | 7 | L258/264/288/321/327/390/403，其中 321、390 起 card.py |
+| `audit.py:440` | 1 | 起 check_consistency.py |
+| `sync.py:30` | 1 | 起任意脚本 |
+
+对照：`daily.py:30`、`selftest.py:32`、`catchup.py:148`、`deep_audit.py:517` 本来就带 `-B` —— 证明是漏写。
+
+### 改法
+
+1. 新增 `scripts/pyrun.py`：子进程启动的唯一入口，`PYB = [PY, "-B"]` +
+   `child_env()` 注入 `PYTHONDONTWRITEBYTECODE=1`；
+2. 上述 9 处全部补 `-B`；refresh.py 额外传 `env={... PYTHONDONTWRITEBYTECODE=1}`；
+3. **refresh 跑完自动复查** `scripts/__pycache__`：有就删掉并打印告警（指向 pyrun.py）；
+4. **静态断言**（单元测试 `unit_no_bare_interpreter`）：扫描 `scripts/*.py`，
+   任何 `subprocess.run([PY|sys.executable, ...])` 不带 `-B` 都当场失败 ——
+   避免"只修当前入口，下次换个入口又漏"。
+
+### 验证
+
+| 检查 | 结果 |
+|---|---|
+| 裸启动复现 | 5 个 .pyc（card/compare/event_rules/fetch/units），与报告一致 |
+| `refresh.run()` 起子进程后 | 无 `__pycache__` |
+| 真跑一次 `refresh.py --force` | 无 `__pycache__`，随后 `selftest` **17/17** |
+| 单元 / 回归 | **244 / 106** 全通过 |
+
+### 附：用户提示的两点已确认
+
+- 18:41 早于建议时点 20:30：龙虎榜未定稿、板块两融 T+1，C5 机构净买会偏低——属时点问题，不是 bug；
+- 广度 83.5% 已用涨跌家数独立核对（4671 涨 / 786 跌 ≈ 83%），无误。
+
 ## V2.161.0（2026-12-07）· 读法口径与卡片对齐（累积型指标不许写"永远最高"）
 
 用户："C5 两融开户 849.51 万户，处 60 期最高。这永远最高啊，你在资金读法里面为何不按照市场状态卡那个方式写"

@@ -255,13 +255,13 @@ def t16():
     ck = os.path.join(ROOT, "dist", "market-state", "check.py")
     if not os.path.exists(ck):
         return check("T16", "check.py 存在", False)
-    r = subprocess.run([sys.executable, ck, "--demo"], capture_output=True, text=True,
+    r = subprocess.run([sys.executable, "-B", ck, "--demo"], capture_output=True, text=True,
                        encoding="utf-8", cwd=os.path.dirname(ck), timeout=120)
     check("T16", "check.py --demo PASS", "PASS" in (r.stdout or ""), (r.stdout or "")[-60:])
     for fp in (latest("reports/*-market-state.md"), latest("reports/*-sector-*-state.md")):
         if not fp:
             continue
-        rr = subprocess.run([sys.executable, ck, "--page", fp], capture_output=True, text=True,
+        rr = subprocess.run([sys.executable, "-B", ck, "--page", fp], capture_output=True, text=True,
                             encoding="utf-8", cwd=os.path.dirname(ck), timeout=120)
         check("T16b", f"{os.path.basename(fp)} 校验 0 错误", "0 错误" in (rr.stdout or ""), (rr.stdout or "")[:120])
 
@@ -285,7 +285,7 @@ def t17():
 
 # ---------------------------------------------------------------- T18 一致性 & 阈值
 def t18():
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "check_consistency.py")],
+    r = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "scripts", "check_consistency.py")],
                        capture_output=True, text=True, encoding="utf-8", timeout=180)
     check("T18", "cache 与 facts 一致（0 漂移）", "0 漂移" in (r.stdout or ""), (r.stdout or "").strip()[-80:])
     th = load_json(os.path.join(ROOT, "data", "thresholds.json"), {}) or {}
@@ -318,13 +318,13 @@ def t19():
 
 # ---------------------------------------------------------------- T20 卡片由脚本生成且过契约校验
 def t20():
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "card.py"),
+    r = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "scripts", "card.py"),
                         "--out", "reports/card-market.html"],
                        capture_output=True, text=True, encoding="utf-8", cwd=ROOT, timeout=180)
     fp = os.path.join(ROOT, "reports", "card-market.html")
     check("T20", "card.py 能生成卡片", os.path.exists(fp), (r.stdout or r.stderr)[-60:])
     ck = os.path.join(ROOT, "dist", "market-state", "check.py")
-    rr = subprocess.run([sys.executable, ck, "--card", fp], capture_output=True, text=True,
+    rr = subprocess.run([sys.executable, "-B", ck, "--card", fp], capture_output=True, text=True,
                         encoding="utf-8", cwd=os.path.dirname(ck), timeout=120)
     check("T20b", "生成的卡片通过 check --card 契约", "0 错误" in (rr.stdout or ""), (rr.stdout or "")[:160])
 
@@ -387,7 +387,7 @@ def t25():
 
 # ---------------------------------------------------------------- T26 事件卡不许裸 chip
 def t26():
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "card.py"),
+    r = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "scripts", "card.py"),
                         "--layer", "events", "--out", "reports/card-events.html"],
                        capture_output=True, text=True, encoding="utf-8", cwd=ROOT, timeout=180)
     fp = os.path.join(ROOT, "reports", "card-events.html")
@@ -400,7 +400,7 @@ def t26():
     tips = len(_re.findall(r"class=['\"]tip['\"]", h))
     check("T26b", f"每个 chip 都有悬停窗（chip={chips}/tip={tips}）", chips > 0 and chips == tips)
     ck = os.path.join(ROOT, "dist", "market-state", "check.py")
-    rr = subprocess.run([sys.executable, ck, "--card", fp], capture_output=True, text=True,
+    rr = subprocess.run([sys.executable, "-B", ck, "--card", fp], capture_output=True, text=True,
                         encoding="utf-8", cwd=os.path.dirname(ck), timeout=120)
     check("T26c", "事件卡通过 check --card", "0 错误" in (rr.stdout or ""), (rr.stdout or "")[:120])
 
