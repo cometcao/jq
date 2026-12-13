@@ -1495,6 +1495,19 @@ def _write_sector_page(as_of, body, sector):
         pass
     """写单个板块页（与主流程同格式），供 --all-sectors 批量刷新。"""
     os.makedirs(REPORTS, exist_ok=True)
+    # 写新页前把同板块的旧日期页归档：板块层按需更新时，旧页会冒充"最新"，
+    # 也会让"板块页只有一个事件标题"这类断言被历史文件带崩（2026-12-13）。
+    try:
+        import glob as _g, shutil as _sh
+        _arch = os.path.join(REPORTS, "sector-archive")
+        for _old in _g.glob(os.path.join(REPORTS, "????-??-??-sector-*-state.md")):
+            _b = os.path.basename(_old)
+            _d, _s = _b[:10], _b[len("2026-12-11-sector-"):-len("-state.md")]
+            if _s == sector and _d != as_of:
+                os.makedirs(_arch, exist_ok=True)
+                _sh.move(_old, os.path.join(_arch, _b))
+    except Exception:
+        pass
     head = f"as-of {as_of}（最新交易日；板块层 · 目标板块：{sector}；行内 * 表示数据期早于 as-of）"
     text = f"{head}\n{body}\n"
     p = os.path.join(REPORTS, f"{as_of}-sector-{sector}-state.md")
@@ -1569,26 +1582,44 @@ def build_sector(policy, sector=None, replay=None):
     sw = sw_list[0] if sw_list else None
     sw_share_done = False
     if sw_list:
-        # 一级行业：把各二级板块同一天的成交额相加
+        # **现值必须取当日面板**（BUG-1）：历史序列由 --backfill 分批回补，可能落后面板数日；
+        # 若现值也读历史，就会出现"同日页面里 C2 用 12-07、C6 用 12-11"的跨日并存。
+        _panel_c2 = _sw_panel() or {}
+        _panel_day2 = _panel_c2.get("date") or ""
+        _prow = {x.get("code"): x for x in (_panel_c2.get("sectors") or [])}
+        _cur_amt = sum((_prow.get(_x["code"]) or {}).get("amount") or 0 for _x in sw_list)
+        mkt_d = dict(_hist("MKT_TURNOVER", 400))
+        # 历史序列：仅用于前值、分位与期数（分子分母都取历史里的同一天）
         merged = {}
         for _x in sw_list:
             for d_, a_ in _sw_hist_amount(_x["code"]):
                 merged[d_] = merged.get(d_, 0) + a_
-        amt = sorted(merged.items())
-        mkt = [(p_, v_) for p_, v_ in _hist("MKT_TURNOVER", 400)]
-        mkt_d = dict(mkt)
-        shares = [(d_, a_ / mkt_d[d_] * 100) for d_, a_ in amt if mkt_d.get(d_)]
-        if len(shares) >= 3:
-            cur_d, cur_s = shares[-1]
-            prev_s = shares[-2][1]
-            pos = _pos_of([x[1] for x in shares])
-            word = "份额升" if cur_s > prev_s + TH["share_change_pp"] else ("份额降" if cur_s < prev_s - TH["share_change_pp"] else "不变")
+        hist_shares = [(d_, a_ / mkt_d[d_] * 100) for d_, a_ in sorted(merged.items()) if mkt_d.get(d_)]
+        cur_d, cur_s, prev_s, prev_d = None, None, None, None
+        if _panel_day2 and mkt_d.get(_panel_day2) and _cur_amt:
+            cur_d, cur_s = _panel_day2, _cur_amt / mkt_d[_panel_day2] * 100
+            # 前值：历史里早于面板日的最近一期（不要求相邻，但必须写明日期）
+            _older = [(d_, s_) for d_, s_ in hist_shares if d_ < _panel_day2]
+            if _older:
+                prev_d, prev_s = _older[-1]
+        if cur_s is None and hist_shares:
+            cur_d, cur_s = hist_shares[-1]
+            if len(hist_shares) > 1:
+                prev_d, prev_s = hist_shares[-2]
+        if cur_s is not None:
+            _series = [s_ for _, s_ in hist_shares if _ and _ < (cur_d or "")]
+            _series = _series + [cur_s]
+            pos = _pos_of(_series) if len(_series) >= 3 else None
+            word = ("份额升" if prev_s is not None and cur_s > prev_s + TH["share_change_pp"]
+                    else ("份额降" if prev_s is not None and cur_s < prev_s - TH["share_change_pp"]
+                          else "不变"))
+            _prev_txt = (f"，上一期（{prev_d}）{prev_s:.2f}%" if prev_s is not None else "，无前值")
             rings[1].add(f"{word}（{cur_d}）",
-                         f"{sector}板块成交额占全市场 {cur_s:.2f}%，上一交易日 {prev_s:.2f}%"
-                         + (f"（{len(shares)} 期 {pos:.0f}% 位）" if pos is not None else ""),
+                         f"{sector}板块成交额占全市场 {cur_s:.2f}%{_prev_txt}"
+                         + (f"（{len(_series)} 期 {pos:.0f}% 位）" if pos is not None else ""),
                          "只说明成交份额，不说明资金进出的方向",
                          "〔C 类·申万二级指数成交额 ÷ 两市股票成交额（交易所官方），未对账…〕")
-            _rd_data.update({"share": cur_s, "share_prev": prev_s, "share_pos": pos, "share_n": len(shares)})
+            _rd_data.update({"share": cur_s, "share_prev": prev_s, "share_pos": pos, "share_n": len(_series)})
             sw_share_done = True
     v = val("SECTOR_SHARE") if not sw_share_done else None
     p, prev_period = prev_value_from_revisions("SECTOR_SHARE", period("SECTOR_SHARE"))
@@ -1652,7 +1683,8 @@ def build_sector(policy, sector=None, replay=None):
     if v3 is not None:
         word = "偏贵" if v3 > 1 else ("偏便宜" if v3 < 1 else "不变")
         _rd_data.update({"ratio": v3, "sec_pe": _sv["sec_pe"]})
-        _tagname = tag_of("SECTOR_VAL") if _has_own_index else "C 类·申万二级指数 pe_ttm ÷ 沪深300 PE，未对账"
+        # 兜底 tag 必须自带 〔〕（BUG-5）：tag_of() 返回带括号，这里内联的裸串会让证据行连读成"归比价层C 类·…"
+        _tagname = tag_of("SECTOR_VAL") if _has_own_index else "〔C 类·申万二级指数 pe_ttm ÷ 沪深300 PE，未对账…〕"
         rings[2].add(f"{word}（{_sv.get('period')}）",
                      f"板块 PE {_sv['sec_pe']:.2f} ÷ 沪深300 PE {_sv['mkt_pe']:.2f} = {v3:.2f}×（基准：沪深300）",
                      "只说明相对倍数，不说明是否会回归；差值与分位归比价层", _tagname)
@@ -1802,7 +1834,9 @@ def build_sector(policy, sector=None, replay=None):
         # 不允许"什么都没显示"（V2.99 违例：板块漏事件卡）。
         _mk = events_section(as_of)
         if _mk:
-            body += ("\n\n—— 事件（该板块无专属事件，以下为市场层日历，同一份）——\n"
+            # 说明句不能自己带 "—— 事件 ——" 标题：events_section() 已有一行标题，
+            # 两个标题相邻会连成一页双头（2026-12-13 BUG-6）。
+            body += ("\n\n（该板块无专属事件，以下为市场层日历，同一份）\n"
                      + "\n".join(_mk))
     body += f"\n\n链条完整性：{_cl}"
     body += f"\n本次 {_tot} 条证据，{_ok} 条有值，{len(_broken)} 处断点" + (

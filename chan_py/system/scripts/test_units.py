@@ -265,10 +265,13 @@ def unit_sector_c2_fresh():
     asof = _re.search(r"as-of (\d{4}-\d{2}-\d{2})", t)
     c2 = [l for l in body.splitlines() if l.startswith("C2 ") and "份额" in l]
     if c2 and asof:
-        ds = _re.findall(r"（(\d{4}-\d{2}-\d{2})", c2[0])
-        if ds:
-            gap = (_dt.date.fromisoformat(asof.group(1)) - _dt.date.fromisoformat(ds[0])).days
-            ck("板块 C2 份额不落后 >3 天", gap <= 3, f"{ds[0]} vs as-of {asof.group(1)}")
+        # 只认「状态词」段里的当期日期；期次==as-of 时规则上不写日期，
+        # 从整行抓第一个日期会抓到「上一期（…）」，把正确页面误判成落后（2026-12-13）。
+        _head = c2[0].split("｜")[0]
+        ds = _re.findall(r"（(\d{4}-\d{2}-\d{2})）", _head)
+        _c2d = ds[0] if ds else asof.group(1)
+        gap = (_dt.date.fromisoformat(asof.group(1)) - _dt.date.fromisoformat(_c2d)).days
+        ck("板块 C2 份额不落后 >3 天", gap <= 3, f"{_c2d} vs as-of {asof.group(1)}")
 
 
 def unit_prev_period_correct():
@@ -995,17 +998,27 @@ def unit_crosslayer_truth():
     day = panel.get("date")
     if day and day != (st.get("as_of") or "")[:10]:
         return          # 板块层按需更新，面板不同日不做份额比对
+    # 分母必须取**页面自己那天**的成交额（跨日口径会误报，2026-12-13）
+    turn_by_day = {p_: v_ for p_, v_ in S._hist("MKT_TURNOVER", 400) if v_}
     amt = {x.get("name"): (x.get("amount") or 0) for x in (panel.get("sectors") or [])}
     bad2 = []
     for fp in _g.glob(os.path.join(ROOT, "reports", f"{day}-sector-*-state.md")):
         nm = os.path.basename(fp)[len(f"{day}-sector-"):-len("-state.md")]
-        m = _re.search(r"占全市场 ([\d.]+)%", io.open(fp, encoding="utf-8").read())
+        txt = io.open(fp, encoding="utf-8").read()
+        c2 = next((l for l in txt.splitlines() if l.startswith("C2 ") and "份额" in l), "")
+        m = _re.search(r"占全市场 ([\d.]+)%", c2)
         if not m:
             continue
+        _h = c2.split("｜")[0]
+        _ds = _re.findall(r"（(\d{4}-\d{2}-\d{2})）", _h)
+        _c2d = _ds[0] if _ds else day
+        _turn = turn_by_day.get(_c2d)
+        if not _turn:
+            continue
         tot = sum(amt.get(x.get("name")) or 0 for x in S._sw_sectors_of(nm))
-        calc = tot / turn * 100
+        calc = tot / _turn * 100
         if abs(float(m.group(1)) - calc) > 0.02:
-            bad2.append(f"{nm}: {m.group(1)} vs {calc:.2f}")
+            bad2.append(f"{nm}: {m.group(1)} vs {calc:.2f}（{_c2d}）")
     ck("板块份额分母与市场层同源", not bad2, str(bad2[:2]))
 
 
@@ -1073,7 +1086,8 @@ def unit_sector_coverage_and_revisions():
     import re as _re, json as _j, glob as _g
     import state as S
     # 1) 板块 C4 覆盖率
-    t = io.open(os.path.join(ROOT, "reports", "2026-12-03-sector-航海装备Ⅱ-state.md"), encoding="utf-8").read()
+    _sp = sorted(__import__("glob").glob(os.path.join(ROOT, "reports", "*-sector-航海装备Ⅱ-state.md")))[-1]
+    t = io.open(_sp, encoding="utf-8").read()
     c4 = next((l for l in t.splitlines() if l.startswith("C4")), "")
     ck("C4 有覆盖只数", bool(_re.search(r"覆盖 \d+/\d+ 只", c4)), c4[:80])
     ck("C4 有可比口径", "可比口径" in c4, c4[:80])
@@ -1104,7 +1118,8 @@ def unit_event_past_and_c5_coverage():
     """C5 写明覆盖只数；事件卡有已发生回看；日历无 HTML；个股公告不混进市场层（V2.156.0）。"""
     import re as _re, json as _j, glob as _g
     # 1) 板块 C5 覆盖率
-    t = io.open(os.path.join(ROOT, "reports", "2026-12-03-sector-半导体-state.md"), encoding="utf-8").read()
+    _sp = sorted(__import__("glob").glob(os.path.join(ROOT, "reports", "*-sector-半导体-state.md")))[-1]
+    t = io.open(_sp, encoding="utf-8").read()
     c5 = next((l for l in t.splitlines() if l.startswith("C5")), "")
     ck("C5 有覆盖只数", bool(_re.search(r"覆盖 \d+/\d+ 只成分", c5)), c5[:90])
     # 2) 事件日历无 HTML 标签
@@ -1153,6 +1168,58 @@ def unit_cumulative_reading():
     ck("中间分位不写高位", not bad, str(bad[:1]))
 
 
+def unit_evidence_tag_brackets():
+    """证据行里的来源 tag 必须整体被〔〕包住（BUG-5）。
+
+    2026-12-13：state.py 的 C3 兜底串内联写成裸 "C 类·…"，渲染后连读成
+    "差值与分位归比价层C 类·…"；check.py 没有括号完整性断言，于是 0 错误通过。
+    """
+    import glob as _g, re as _re
+    bad = []
+    for fp in _g.glob(os.path.join(ROOT, "reports", "*-sector-*-state.md")):
+        for line in io.open(fp, encoding="utf-8").read().splitlines():
+            if not line.startswith("C"):
+                continue
+            # 所有 "C 类·" 出现处都必须紧邻一个〔（即位于〔…〕内）
+            for m in _re.finditer(r"C 类·", line):
+                before = line[:m.start()]
+                if before.rfind("〔") < before.rfind("〕"):
+                    bad.append(f"{os.path.basename(fp)}: {line[max(0, m.start()-16):m.start()+10]}")
+                    break
+    ck("证据行标签整体被〔〕包住", not bad, str(bad[:2]))
+
+
+def unit_sector_events_single_title():
+    """板块页只能有一个「—— 事件 ——」标题（BUG-6：回退到市场层日历时曾出现双标题）。"""
+    import glob as _g
+    bad = []
+    for fp in _g.glob(os.path.join(ROOT, "reports", "*-sector-*-state.md")):
+        t = io.open(fp, encoding="utf-8").read()
+        n = t.count("—— 事件")
+        if n > 1:
+            bad.append(f"{os.path.basename(fp)}: {n} 个标题")
+    ck("板块页事件段只有一个标题", not bad, str(bad[:2]))
+
+
+def unit_golden_frozen_after():
+    """当日金标必须带 frozen_after，且生成时间不早于定稿时点（BUG-3）。
+
+    2026-12-11 20:10 在龙虎榜定稿前生成了金标（-2.29），21 点后数据改为 -3.86，
+    金标永久错位。金标写入必须有新鲜度证据，否则无法判断它冻的是哪一版数据。
+    """
+    import glob as _g, json as _j, datetime as _dt
+    fps = sorted(_g.glob(os.path.join(ROOT, "tests", "golden", "market-*.json")))
+    ck("存在金标", bool(fps), str(len(fps)))
+    g = _j.load(io.open(fps[-1], encoding="utf-8"))
+    ck("最新金标带 frozen_after", bool(g.get("frozen_after")), str(g.get("frozen_after")))
+    try:
+        t = _dt.datetime.fromisoformat(g["frozen_after"])
+        ck("金标生成于 20:30 之后（定稿后）", (t.hour, t.minute) >= (20, 30), g["frozen_after"])
+    except Exception:
+        ck("金标生成于 20:30 之后（定稿后）", False, str(g.get("frozen_after")))
+    ck("金标生成器存在（带闸门）", os.path.exists(os.path.join(ROOT, "scripts", "make_golden.py")))
+
+
 def unit_no_bare_interpreter():
     """子进程启动必须带 -B（防止 __pycache__ 踩坏交付前自检，V2.162.0）。
 
@@ -1186,7 +1253,8 @@ def main():
                unit_turnover_provider, unit_tsf_caliber, unit_event_links,
                unit_sector_c2_fresh, unit_prev_period_correct, unit_no_old_turnover_name, unit_card_series_units,
                unit_network_fallback, unit_time_edges, unit_event_rules,
-               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage, unit_spark_thinned, unit_cumulative_reading, unit_no_bare_interpreter):
+               unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage, unit_spark_thinned, unit_cumulative_reading, unit_no_bare_interpreter,
+               unit_evidence_tag_brackets, unit_sector_events_single_title, unit_golden_frozen_after):
         try:
             fn()
         except Exception as e:

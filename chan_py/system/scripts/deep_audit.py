@@ -262,11 +262,15 @@ def check_sectors():
         # C2 份额必须用最新日期的成交额
         c2 = [l for l in lines if l.startswith("C2 ")]
         if c2 and "份额" in c2[0]:
-            ds = re.findall(r"（(\d{4}-\d{2}-\d{2})", c2[0])
-            if ds and ds[0] < as_of:
-                gap = (dt.date.fromisoformat(as_of) - dt.date.fromisoformat(ds[0])).days
+            # 只在「状态词」段找当期日期：期次==as-of 时按规则不写日期，
+            # 从整行抓第一个日期会抓到「上一期（…）」，把正确页面误判成落后。
+            _head2 = c2[0].split("｜")[0]
+            ds = re.findall(r"（(\d{4}-\d{2}-\d{2})）", _head2)
+            _c2_day = ds[0] if ds else as_of
+            if _c2_day < as_of:
+                gap = (dt.date.fromisoformat(as_of) - dt.date.fromisoformat(_c2_day)).days
                 if gap >= 3:
-                    add("ERROR", "板块", f"{name} C2 份额用 {ds[0]} 的数据，落后 as-of {gap} 天")
+                    add("ERROR", "板块", f"{name} C2 份额用 {_c2_day} 的数据，落后 as-of {gap} 天")
 
 
 def _check_compare_recompute():
@@ -323,42 +327,61 @@ def _check_compare_recompute():
 
 
 def _check_sector_share():
-    """板块 C2 份额分母必须与市场层成交额同源，且能独立复算。"""
+    """板块 C2 份额：**按页面自己的日期**复算，并把"落后"与"算错"分开报。
+
+    2026-12-13 教训（BUG-2）：原先拿 as-of 当日的成交额去复算 data_period=12-07 的落盘值，
+    跨日口径错配，同一根因被计成 11 条"数值不符"。现在：
+      · 页面 C2 的日期 < 面板日 → 记 1 条「落后」，归因到"历史序列未回补"，不再复算数值；
+      · 日期 == 面板日 → 用**该日**成交额复算，超出容差才报「数值不符」。
+    """
     import state as S
-    st = load(os.path.join(ROOT, "reports", "state-market.json"), {}) or {}
-    turn = None
-    for r in (st.get("card_rows") or []):
-        if r.get("indicator_id") == "MKT_TURNOVER":
-            turn = r.get("value")
-    if not turn:
-        add("WARN", "板块", "市场层成交额缺失，无法复核板块份额分母")
-        return
     panels = sorted(glob.glob(os.path.join(ROOT, "data", "sw", "daily", "*.json")))
     if not panels:
         return
     panel = load(panels[-1], {}) or {}
     day = panel.get("date") or os.path.basename(panels[-1])[:10]
-    # 板块层现在按需更新：市场层 as-of 可能领先面板一天。不同日不能比（分母不同期）。
-    _mkt_as_of = (st.get("as_of") or "")[:10]
-    if _mkt_as_of and day and day != _mkt_as_of:
-        add("INFO", "板块", f"板块层未更新（面板 {day} / 市场层 {_mkt_as_of}）：份额分母复核跳过")
-        return
     amt = {x.get("name"): (x.get("amount") or 0) for x in (panel.get("sectors") or [])}
-    bad = 0
-    for fp in glob.glob(os.path.join(ROOT, "reports", f"{day}-sector-*-state.md")):
-        nm = os.path.basename(fp)[len(f"{day}-sector-"):-len("-state.md")]
+    # 市场层成交额按日期取（历史序列），否则跨日必然错
+    turn_by_day = {p: v for p, v in S._hist("MKT_TURNOVER", 400) if v}
+    stale, mismatch, mism_detail, checked = [], [], [], 0
+    for fp in glob.glob(os.path.join(ROOT, "reports", "*-sector-*-state.md")):
+        nm = os.path.basename(fp)
+        m_day = re.match(r"^(\d{4}-\d{2}-\d{2})-sector-(.+)-state\.md$", nm)
+        if not m_day:
+            continue
+        page_day, sector = m_day.group(1), m_day.group(2)
+        if page_day < day:
+            continue                      # 旧页（已被归档机制淘汰的）不参与
         t = io.open(fp, encoding="utf-8").read()
-        m = re.search(r"占全市场 ([\d.]+)%", t)
+        c2 = next((l for l in t.splitlines() if l.startswith("C2 ")), "")
+        m = re.search(r"占全市场 ([\d.]+)%", c2)
         if not m:
             continue
         page = float(m.group(1))
-        members = [x.get("name") for x in S._sw_sectors_of(nm)]
+        # C2 行的**当期**日期只在「状态词」后面，且「期次==as-of 时不写日期」是既定规则；
+        # 不能从整行抓第一个日期——那会抓到「上一期（2026-12-07）」，把正确页面误判成落后。
+        _head = c2.split("｜")[0]
+        m_o = re.search(r"（(\d{4}-\d{2}-\d{2})）", _head)
+        c2_day = m_o.group(1) if m_o else page_day
+        if c2_day < day:
+            stale.append(f"{sector}({c2_day})")
+            continue
+        turn = turn_by_day.get(c2_day)
+        if not turn:
+            continue
+        members = [x.get("name") for x in S._sw_sectors_of(sector)]
         total_amt = sum(amt.get(k) or 0 for k in members)
         calc = total_amt / turn * 100
+        checked += 1
         if abs(page - calc) > 0.02:
-            add("ERROR", "板块", f"{nm} C2 份额 落盘 {page}% vs 复算 {calc:.2f}%（分母=市场层成交额 {turn:.0f} 亿）")
-            bad += 1
-    add("INFO", "板块", f"份额分母复核 {day}：不一致 {bad} 个")
+            mismatch.append(f"{sector} {page}/{calc:.2f}")
+            mism_detail.append(f"{sector} 落盘 {page}% vs 复算 {calc:.2f}%（{c2_day}，分母 {turn:.0f} 亿）")
+    if stale:
+        add("ERROR", "板块", f"C2 份额停在 {stale[0].split('(')[-1][:-1]}，落后面板日 {day}："
+                             f"{len(stale)} 个板块（历史序列未回补完）→ 归因 BUG-1，数值不复算")
+    for d in mism_detail:
+        add("ERROR", "板块", "C2 " + d)
+    add("INFO", "板块", f"份额同日复算 {day}：可比 {checked} 个，数值不符 {len(mismatch)} 个，落后 {len(stale)} 个")
 
 
 def _check_scenario_semantics():

@@ -831,10 +831,16 @@ def _cninfo_search(keyword, start, end, page_size=1):
 
 
 def p_insider_net(_df=None):
-    """产业资本增减持：近 30 天「减持」与「增持」公告条数之差（正=减持公告更多）。"""
+    """产业资本增减持：近 30 天「减持」与「增持」公告条数之差（正=减持公告更多）。
+
+    窗口必须**锚在数据所属交易日**（as_of），不能用 date.today()：
+    否则同一 data_period 在不同日期重跑会得到不同条数（2026-12-13 实测 -309 → -314），
+    (指标, 期) 不可复现，金标必漂（BUG-4）。
+    """
     import datetime as _dt
-    end = _dt.date.today()
+    end = _dt.date.fromisoformat(_trade_day_of())
     start = end - _dt.timedelta(days=30)
+    _win = f"30d@{end.isoformat()}"
     cut, ctitles = _cninfo_search("减持", start.isoformat(), end.isoformat())
     bct, btitles = _cninfo_search("增持", start.isoformat(), end.isoformat())
     net = cut - bct
@@ -843,7 +849,7 @@ def p_insider_net(_df=None):
         _cd = os.path.join(ROOT, "data", "cache")
         os.makedirs(_cd, exist_ok=True)
         with io.open(os.path.join(_cd, "insider_counts.json"), "w", encoding="utf-8") as _f:
-            json.dump({"as_of": _trade_day_of(), "up": bct, "down": cut,
+            json.dump({"as_of": end.isoformat(), "up": bct, "down": cut, "window_id": _win,
                        "window": f"{start.isoformat()}~{end.isoformat()}"}, _f, ensure_ascii=False)
     except Exception:
         pass
@@ -851,7 +857,8 @@ def p_insider_net(_df=None):
              "值": f"{net:+d} 条",
              "增持条数": bct, "减持条数": cut,
              "对比": f"近 30 天 增持公告 {bct} 条 / 减持公告 {cut} 条（巨潮全文检索）"},
-            {"data_period": _trade_day_of()})
+            {"data_period": end.isoformat(), "window_id": _win,
+             "window": f"{start.isoformat()}~{end.isoformat()}"})
 
 
 def p_cgb_official(_df=None):
