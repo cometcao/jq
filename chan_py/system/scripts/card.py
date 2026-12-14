@@ -392,6 +392,36 @@ def _growth_series(vals, win=None):
     return out
 
 
+def _freq_label(dates):
+    """按 data_period 的实际间隔判定频次（不靠序列长度猜）。
+
+    2026-12-14：比价行原本用 `len(vals) <= 24` 判"月频"，M2/M1 从 24 期变 25 期后
+    月频的剪刀差、M2−贷款两行角标被错标成「日频 25期」。
+    """
+    ds = sorted({str(d)[:10] for d in (dates or []) if d and len(str(d)) >= 10})
+    if len(ds) < 2:
+        return "日频"
+    import datetime as _dt
+    try:
+        days = [(_dt.date.fromisoformat(ds[i + 1]) - _dt.date.fromisoformat(ds[i])).days
+                for i in range(len(ds) - 1)]
+    except Exception:
+        return "日频"
+    days = sorted(d for d in days if d > 0)
+    if not days:
+        return "日频"
+    med = days[len(days) // 2]
+    if med <= 2:
+        return "日频"
+    if med <= 10:
+        return "周频"
+    if med <= 45:
+        return "月频"
+    if med <= 130:
+        return "季频"
+    return "年频"
+
+
 def cell_spark(vals, freq, iid=None):
     """小图：默认画水位；累积型改画增速，季节型改画"较均值偏离"。"""
     vis = detect_visual(iid, vals)[0] if iid else ""
@@ -514,7 +544,9 @@ def build_market():
                 dtxt = f'{arrow}{abs(d):.2f}{unit}'
                 basis = basis_of(parts[0].strip() if key else "", None)
                 posc = cell_pos(pos_pct(vals), len(vals))
-                spk = cell_spark(vals, "月频" if len(vals) <= 24 else "日频")
+                # 频次必须按**日期间隔**判定：此前用 `len(vals) <= 24` 猜，M2/M1 序列从 24 期
+                # 变 25 期后，月频的剪刀差/M2−贷款两行角标被错标成「日频 25期」（2026-12-14）。
+                spk = cell_spark(vals, _freq_label([d_ for d_, _ in s]))
             else:
                 dtxt, dcls, basis, posc, spk = "—", "grey", "无序列", '<div class="none">无序列</div>', '<div class="mini none">无序列</div>'
             html.append(f'<div class="rn"></div><div class="nm rel">{name} <b>{auth}</b></div>'

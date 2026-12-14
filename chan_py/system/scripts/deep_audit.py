@@ -94,7 +94,13 @@ def check_triangle(F, H, C):
         f_last = F[iid][-1]
         h_last = H[iid][-1]
         if f_last.get("data_period") != h_last.get("data_period"):
-            add("WARN", "三角", f"{iid} 最新期不同：facts {f_last.get('data_period')} vs history {h_last.get('data_period')}")
+            # facts 已追到新期、history 没跟上 = **丢数据**（M1 曾因此停在 10-01 十天没人管）。
+            # 只有 facts 落后于 history 才是正常的（history 有回补、facts 是当日快照）。
+            _fp = str(f_last.get("data_period") or "")
+            _hp = str(h_last.get("data_period") or "")
+            _lvl = "ERROR" if _fp > _hp else "WARN"
+            add(_lvl, "三角", f"{iid} 最新期不同：facts {_fp} vs history {_hp}"
+                              + ("（history 缺期，需跑 history.py）" if _fp > _hp else ""))
             continue
         fv = f_last.get("base_value")
         hv = h_last.get("base_value", h_last.get("value"))

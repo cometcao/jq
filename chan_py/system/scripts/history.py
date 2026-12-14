@@ -579,7 +579,16 @@ def main():
         import datetime as _dt
         cutoff = (_dt.date.today() - _dt.timedelta(days=10)).isoformat()
         added = 0
-        for iid in set([v[0] for v in TASKS.values()]) | {i for i, _ in EXTRA_TASKS} | {"MKT_CGB10Y", "MKT_MARGIN_BAL_SZ", "MKT_TURNOVER", "MKT_MMF_SCALE"}:
+        # **遍历所有指标**，不能只跑 TASKS/EXTRA 里的：2026-12-14 发现 MKT_M1_YOY 不在其中，
+        # 于是 facts 已到 2026-11-01 而 history 停在 2026-10-01（三角告警，但只是警告级，一直没人管）。
+        _ids = set([v[0] for v in TASKS.values()]) | {i for i, _ in EXTRA_TASKS}
+        _ids |= {"MKT_CGB10Y", "MKT_MARGIN_BAL_SZ", "MKT_TURNOVER", "MKT_MMF_SCALE", "MKT_M1_YOY"}
+        for _d in glob.glob(os.path.join(ROOT, "data", "facts", "*")):
+            for _fp in glob.glob(os.path.join(_d, "*.json")):
+                _ids.add(os.path.basename(_fp)[:-5])
+        for _fp in glob.glob(os.path.join(OUT, "*.jsonl")):
+            _ids.add(os.path.basename(_fp)[:-6])
+        for iid in sorted(_ids):
             try:
                 append_from_facts(iid)
                 got = have_dates(iid)

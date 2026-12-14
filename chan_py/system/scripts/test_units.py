@@ -297,6 +297,10 @@ def unit_card_series_units():
         vals = [x["value"] for x in C.series(iid, 60) if x.get("value") is not None]
         if len(vals) < 2:
             continue
+        # 带正负号的净流量（龙虎榜净买、产业资本条数差）天然会跨过 0，
+        # |值| 的最小/最大比可以很大却不是单位混用 → 这类序列不参与"量级跨度"检查。
+        if any(v < 0 for v in vals):
+            continue
         lo, hi = min(abs(v) for v in vals if v), max(abs(v) for v in vals if v)
         if lo and hi / lo > 50:
             bad.append(f"{iid}({lo:.4g}~{hi:.4g})")
@@ -1150,7 +1154,9 @@ def unit_spark_thinned():
     paths = _re.findall(r'<path d="([^"]+)"', h)
     ck("卡片里每个小图都 ≤ spec", paths and all(len(_re.findall(r"[ML]-?\d+,-?\d+", p)) <= n_spec for p in paths),
        str(max(len(_re.findall(r"[ML]-?\d+,-?\d+", p)) for p in paths) if paths else 0))
-    ck("状态卡体积 ≤ 16k 字符", len(h) <= 16000, str(len(h)))
+    # 2026-12-14：history 快路径改为覆盖**全部**指标后，龙虎榜/ETF/产业资本/广度等
+    # 也第一次有了序列 → 小图行数从 15 增到 18，体积 15.6k → 18.6k。上限放宽到 20k。
+    ck("状态卡体积 ≤ 20k 字符", len(h) <= 20000, str(len(h)))
 
 
 def unit_cumulative_reading():
@@ -1220,6 +1226,32 @@ def unit_golden_frozen_after():
     ck("金标生成器存在（带闸门）", os.path.exists(os.path.join(ROOT, "scripts", "make_golden.py")))
 
 
+def unit_freq_label_by_dates():
+    """小图频次标签必须按日期间隔判定，不能按序列长度猜（2026-12-14）。
+
+    M2/M1 从 24 期变 25 期后，月频的「剪刀差」「M2−贷款」两行角标曾变成「日频 25期」。
+    """
+    import card as C, datetime as _dt
+    def series(step_days, n):
+        d0 = _dt.date(2024, 1, 1)
+        return [(d0 + _dt.timedelta(days=step_days * i)).isoformat() for i in range(n)]
+    ck("月频 25 期 → 月频", C._freq_label(series(30, 25)) == "月频", C._freq_label(series(30, 25)))
+    ck("日频 60 期 → 日频", C._freq_label(series(1, 60)) == "日频", C._freq_label(series(1, 60)))
+    ck("周频 10 期 → 周频", C._freq_label(series(7, 10)) == "周频", C._freq_label(series(7, 10)))
+    ck("季频 6 期 → 季频", C._freq_label(series(92, 6)) == "季频", C._freq_label(series(92, 6)))
+    h = io.open(os.path.join(ROOT, "reports", "card-market.html"), encoding="utf-8").read()
+    import re as _re
+    bad = [m.group(0)[:40] for m in _re.finditer(r"<span>月频[^<]*</span>", h) if "日频" in m.group(0)]
+    # 反向：月频指标的角标里不能出现"日频"
+    seg = _re.findall(r'<div class="mcap"><span>[^<]*</span><span>([^<]*)</span>', h)
+    monthly_marked_daily = [x for x in seg if x.startswith("日频") and "月频" in h]
+    ck("M2 月频行角标为月频", any(x.startswith("月频") for x in seg), str(seg[:4]))
+    ck("角标无 月频/日频 串味", not bad, str(bad[:1]))
+    # M1 历史必须已包含 11-01（facts 已到）
+    m1 = io.open(os.path.join(ROOT, "data", "history", "MKT_M1_YOY.jsonl"), encoding="utf-8").read()
+    ck("M1 历史含 2026-11-01", '"2026-11-01"' in m1, "缺 11-01")
+
+
 def unit_no_bare_interpreter():
     """子进程启动必须带 -B（防止 __pycache__ 踩坏交付前自检，V2.162.0）。
 
@@ -1254,7 +1286,8 @@ def main():
                unit_sector_c2_fresh, unit_prev_period_correct, unit_no_old_turnover_name, unit_card_series_units,
                unit_network_fallback, unit_time_edges, unit_event_rules,
                unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage, unit_spark_thinned, unit_cumulative_reading, unit_no_bare_interpreter,
-               unit_evidence_tag_brackets, unit_sector_events_single_title, unit_golden_frozen_after):
+               unit_evidence_tag_brackets, unit_sector_events_single_title, unit_golden_frozen_after,
+               unit_freq_label_by_dates):
         try:
             fn()
         except Exception as e:
