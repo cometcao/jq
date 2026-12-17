@@ -1252,6 +1252,34 @@ def unit_freq_label_by_dates():
     ck("M1 历史含 2026-11-01", '"2026-11-01"' in m1, "缺 11-01")
 
 
+def unit_ambiguity_quote_exempt():
+    """歧义扫描：引用的官方标题放行，正文里的"支撑位/阻力位"仍要拦（2026-12-17）。
+
+    误判来源：事件清单里逐字引用「市场监管总局 工业和信息化部联合发布计量支撑产业…」，
+    被当成价格表述。修法是区分"我们的表述"与"引用"——引号内、事件清单行、卡片标题 span 不扫。
+    """
+    import importlib
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    am = importlib.import_module("ambiguity_scan")
+    # 1) 引用标题（事件清单行）→ 不报
+    ev = "  2026-11-23       其他    市场监管总局  工业和信息化部联合发布计量支撑产业新质生产力发展2026年度  · 工业和信息化部\n"
+    ck("事件清单里的官方标题不误报", not am.scan_text("t.md", ev), str(am.scan_text("t.md", ev))[:80])
+    # 2) 引号内的引用 → 不报
+    ck("引号内引用不误报", not am.scan_text("t.md", "标题：\u201c计量支撑产业新质生产力\u201d"), "")
+    # 3) 正文里的价格表述 → 必须报
+    hit = am.scan_text("t.md", "C3 长端收益率接近上方阻力位，下方有支撑。")
+    words = {w for _, w, _, _ in hit}
+    ck("正文的 阻力/支撑 仍被拦", {"阻力", "支撑"} <= words, str(words))
+    # 4) 机构语境白名单不得放过普通词（"大部分"里的"部"）
+    hit2 = am.scan_text("t.md", "C6 大部分标的下跌，指数在 3000 点有支撑。")
+    ck("'大部分'不触发机构白名单", any(w == "支撑" for _, w, _, _ in hit2), str([w for _, w, _, _ in hit2]))
+    # 5) 当前仓库最新报告应干净
+    import subprocess
+    r = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "scripts", "ambiguity_scan.py")],
+                       capture_output=True, text=True, encoding="utf-8", cwd=ROOT, timeout=120)
+    ck("最新报告歧义扫描 0 处", r.returncode == 0, (r.stdout or r.stderr).strip()[-80:])
+
+
 def unit_no_bare_interpreter():
     """子进程启动必须带 -B（防止 __pycache__ 踩坏交付前自检，V2.162.0）。
 
@@ -1287,7 +1315,7 @@ def main():
                unit_network_fallback, unit_time_edges, unit_event_rules,
                unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage, unit_spark_thinned, unit_cumulative_reading, unit_no_bare_interpreter,
                unit_evidence_tag_brackets, unit_sector_events_single_title, unit_golden_frozen_after,
-               unit_freq_label_by_dates):
+               unit_freq_label_by_dates, unit_ambiguity_quote_exempt):
         try:
             fn()
         except Exception as e:

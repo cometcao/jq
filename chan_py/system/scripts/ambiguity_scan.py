@@ -30,7 +30,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # A. 禁用词 → 替代写法
 # 白名单：出现这些上下文时，"支撑"是机构名/发布会标题用语，不是价格表述
 BANNED_OK_IF = {
-    "支撑": ("夯实", "发展支撑", "发展改革委", "新闻发布会", "政策会议"),
+    "支撑": ("夯实", "发展支撑", "发展改革委", "新闻发布会", "政策会议",
+             "联合发布", "印发", "公告", "年度", "办公厅"),
 }
 
 BANNED = {
@@ -62,10 +63,27 @@ BANNED = {
 NEED_DATE = ["上一期", "前值"]
 
 
+QUOTE_RE = re.compile(r"“[^”]*”|「[^」]*」|『[^』]*』")
+EVENT_LINE_RE = re.compile(r"^\s*\d{4}-\d{2}-\d{2}\s+.*$", re.M)
+# 只认「多字机构名」：bare 部/委/局 会命中"大部分""委托"等普通词，导致真正该拦的
+# "支撑位/阻力位"漏网（2026-12-17 复核）
+INST_CTX_RE = re.compile(r"(总局|办公厅|人民政府|统计局|交易所|人民银行|证监会|"
+                         r"发展改革|工业和信息化部|市场监管|药监局|能源局)")
+HTML_QUOTE_RES = [
+    re.compile(r"<span class='chip'>.*?</span>", re.S),
+    re.compile(r"<b>.*?</b>", re.S),
+    re.compile(r'<span class="u">.*?</span>', re.S),
+]
+
+
 def scan_text(name, text):
     bad = []
     clean = re.sub(r"<style.*?</style>", "", text, flags=re.S)
     clean = re.sub(r"<script.*?</script>", "", clean, flags=re.S)
+    clean = QUOTE_RE.sub("", clean)
+    clean = EVENT_LINE_RE.sub("", clean)
+    for _r in HTML_QUOTE_RES:
+        clean = _r.sub("", clean)
     # 页面里的"禁用词说明"（自检清单、元信息）不算违规：只在证据行/卡片正文里查
     for w, why in BANNED.items():
         for m in re.finditer(w, clean):
@@ -79,6 +97,9 @@ def scan_text(name, text):
                 continue
             # 机构名 / 官方发布会标题（如"夯实发展支撑"）不是价格表述
             if any(k in ctx for k in BANNED_OK_IF.get(w, ())):
+                continue
+            # 机构语境（"××总局 联合发布…支撑…"）本身是标题引用，不是我们的表述
+            if INST_CTX_RE.search(ctx):
                 continue
             bad.append((name, w, why, ctx))
     for w in NEED_DATE:
