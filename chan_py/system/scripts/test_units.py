@@ -1280,6 +1280,75 @@ def unit_ambiguity_quote_exempt():
     ck("最新报告歧义扫描 0 处", r.returncode == 0, (r.stdout or r.stderr).strip()[-80:])
 
 
+def unit_revision_sync_and_stale_daily():
+    """修订同步 + 快照源期次落后（2026-12-18）。
+
+    BUG-1：facts/revisions 改了 13.44，history 仍是 13.39 → 巡检报"改过没记录"；
+           实为 history 未同步。修法：append_from_facts 按 revisions 末值同步，
+           且必须走 units.norm（"6.73 万亿"不能当 6.73 写入）。
+    BUG-2：SECTOR_AMT 回放上一交易日（期次=昨天、值不同），旧守卫只比值抓不到
+           → 今天缺事实且没有跳过登记。修法：期次 < 目标交易日 且 快照型源 → 登记跳过。
+    """
+    import fetch as F, history as H
+    from units import norm as un
+
+    # 1) 期次落后守卫（纯函数）
+    ck("快照源期次落后 → 判 stale",
+       F.is_stale_daily("2026-12-17", "2026-12-18", "akshare/ths", "SECTOR_AMT"))
+    ck("SECTOR_* 的 calc 也判 stale",
+       F.is_stale_daily("2026-12-17", "2026-12-18", "calc", "SECTOR_SHARE"))
+    ck("期次=交易日 → 不判 stale",
+       not F.is_stale_daily("2026-12-18", "2026-12-18", "akshare/ths", "SECTOR_AMT"))
+    ck("非快照源不判 stale",
+       not F.is_stale_daily("2026-12-17", "2026-12-18", "akshare/em", "MKT_TURNOVER"))
+
+    # 2) 修订同步：history 的 SECTOR_SHARE 必须等于 revisions 末值
+    import json as _j
+    hist = {}
+    for line in io.open(os.path.join(ROOT, "data", "history", "SECTOR_SHARE.jsonl"), encoding="utf-8").read().splitlines():
+        if line.strip():
+            r = _j.loads(line)
+            if r.get("data_period"):
+                hist[r["data_period"][:10]] = r.get("base_value", r.get("value"))
+    ck("SECTOR_SHARE@12-17 已同步为 13.44", abs(hist.get("2026-12-17", 0) - 13.44) < 0.011, str(hist.get("2026-12-17")))
+
+    # 3) 单位换算：修订文本带万亿时必须换算成亿
+    b, bu, sc = un("6.73 万亿")
+    ck("修订文本 万亿→亿 换算", abs(b - 67300) < 1 and bu == "亿元" and sc == 10000, f"{b}/{bu}/{sc}")
+    # 4) 巡检清零
+    import subprocess
+    r = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "scripts", "deep_audit.py")],
+                       capture_output=True, text=True, encoding="utf-8", cwd=ROOT, timeout=300)
+    ck("深度巡检 0 错误", "0 错误" in (r.stdout or ""), (r.stdout or "").strip().splitlines()[-1][:60])
+
+
+def unit_cache_not_ahead_of_facts():
+    """cache 的数据期不得晚于 facts 最新期（「不落盘」时必须还原 cache，2026-12-21）。
+
+    SECTOR_AMT / SECTOR_PCT 曾出现 cache=12-18 而 facts 只到 12-17：
+    判定「源回放上一交易日 → 不落盘」时 fetch_one 已经把 cache 覆盖了。
+    """
+    import glob as _g, json as _j, re as _re
+    bad = []
+    cdir = os.path.join(ROOT, "data", "cache")
+    fdir = os.path.join(ROOT, "data", "facts")
+    for fp in _g.glob(os.path.join(cdir, "*.json")):
+        iid = os.path.basename(fp)[:-5]
+        try:
+            c = _j.load(io.open(fp, encoding="utf-8"))
+        except Exception:
+            continue
+        cdp = str(c.get("data_period") or "")[:10]
+        if not _re.match(r"^\d{4}-\d{2}-\d{2}$", cdp):
+            continue
+        latest = ""
+        for ff in _g.glob(os.path.join(fdir, "*", iid + ".json")):
+            latest = max(latest, os.path.basename(os.path.dirname(ff))[:10])
+        if latest and cdp > latest:
+            bad.append(f"{iid} cache={cdp} > facts={latest}")
+    ck("cache 期次不晚于 facts 最新期", not bad, str(bad[:3]))
+
+
 def unit_no_bare_interpreter():
     """子进程启动必须带 -B（防止 __pycache__ 踩坏交付前自检，V2.162.0）。
 
@@ -1315,7 +1384,7 @@ def main():
                unit_network_fallback, unit_time_edges, unit_event_rules,
                unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage, unit_spark_thinned, unit_cumulative_reading, unit_no_bare_interpreter,
                unit_evidence_tag_brackets, unit_sector_events_single_title, unit_golden_frozen_after,
-               unit_freq_label_by_dates, unit_ambiguity_quote_exempt):
+               unit_freq_label_by_dates, unit_ambiguity_quote_exempt, unit_revision_sync_and_stale_daily, unit_cache_not_ahead_of_facts):
         try:
             fn()
         except Exception as e:

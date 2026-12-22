@@ -356,7 +356,47 @@ def append_from_facts(iid):
             if r0.get("data_period") and r0.get("value") is not None:
                 rows.append(r0)
     have = {r["data_period"] for r in rows}
+    by_dp = {r["data_period"]: r for r in rows}
     added = 0
+    synced = 0
+    # 修订同步（2026-12-18）：facts 被修订（revisions 有记录）时，history 里同一期的
+    # 旧值必须跟着改；否则 facts/revisions 是 13.44 而 history 还是 13.39，
+    # 巡检会报"改过但没记录"——其实记录在，缺的是 history 同步（SECTOR_SHARE@12-17）。
+    for _rf in glob.glob(os.path.join(ROOT, "data", "revisions", iid, "*.jsonl")):
+        _dp = os.path.basename(_rf)[:-6]
+        _row = by_dp.get(_dp)
+        if not _row:
+            continue
+        _last_txt = None
+        for _line in io.open(_rf, encoding="utf-8").read().splitlines():
+            if not _line.strip():
+                continue
+            try:
+                _r = json.loads(_line)
+            except Exception:
+                continue
+            _last_txt = _r.get("value")
+        if _last_txt is None:
+            continue
+        # 修订记录里存的是**原单位文本**（如 "6.73 万亿"），history 存的是 base_value（亿元）。
+        # 必须走 units.norm 换算，不能直接抓数字当 base（第一次就是这么把 43 条改坏的）。
+        try:
+            from units import norm as _un
+            _b, _bu, _sc = _un(str(_last_txt))
+        except Exception:
+            continue
+        if _b is None:
+            continue
+        _old = _row.get("base_value", _row.get("value"))
+        try:
+            _changed = abs(float(_old) - float(_b)) > max(abs(float(_b)) * 1e-9, 1e-9)
+        except Exception:
+            _changed = False
+        if _changed:
+            _row["base_value"] = _b
+            _row["value"] = (_b / _sc) if _sc else _b
+            _row["source"] = f"revisions 修订同步（{_dp}）"
+            synced += 1
     for f in glob.glob(os.path.join(ROOT, "data", "facts", "*", f"{iid}.json")):
         try:
             rec = json.load(io.open(f, encoding="utf-8"))

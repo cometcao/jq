@@ -600,6 +600,12 @@ def p_sector_share(_df=None):
     bv = num_of(b.get("current_state", {}).get("数值"))
     if not av or not bv:
         raise ValueError("缺少板块成交额或全市场成交额缓存")
+    # 分子分母必须同属近期交易日：缓存里的 SECTOR_AMT 可能是前一天的（源回放），
+    # 那样算出来的份额会被写进"今天"（2026-12-16/18 的 SECTOR_SHARE 缺行就是这条）。
+    _a_dp = str(a.get("data_period") or "")[:10]
+    _expect = _trade_day_of()
+    if _a_dp and _expect and _a_dp < _expect:
+        raise ValueError(f"板块成交额缓存停在 {_a_dp}（< 交易日 {_expect}），不写当日份额")
     return ({"指标": f"{_sector_target()}板块成交额占比", "值": f"{av / bv * 100:.2f}%",
              "对比": f"{av:.2f} / {bv:.2f} 亿"},
             {"data_period": a.get("data_period") or _latest_trade_day()})
@@ -1425,6 +1431,19 @@ def is_snapshot_source(src):
     return str(src or "") in SNAPSHOT_SOURCES
 
 
+def is_stale_daily(dp, expect, src, iid):
+    """日频快照型源（或 SECTOR_* 计算指标）的期次早于目标交易日 → 视为未更新。
+
+    2026-12-16 / 12-18：同花顺 SECTOR_AMT 回放上一交易日（值不同、期次是昨天），
+    旧守卫（只比值是否相同）抓不到 → 今天没有事实、也没登记跳过。
+    """
+    if not dp or not expect:
+        return False
+    if str(dp)[:10] >= str(expect)[:10]:
+        return False
+    return is_snapshot_source(src) or str(iid).startswith("SECTOR_")
+
+
 def should_skip_snapshot(cur, prev, src, hour, freq):
     """快照一致性守卫。返回 (是否跳过, 原因)。
 
@@ -1647,6 +1666,15 @@ def main():
         if not spec:
             print(f"{i:<16}未注册")
             continue
+        # 先记下旧 cache：fetch_one 会顺手写 cache，一旦后面判「不落盘」，
+        # 必须把 cache 还原，否则 cache 有值、facts 没有 → 漂移（2026-12-21 SECTOR_AMT/PCT）。
+        _cache_fp = os.path.join(CACHE_DIR, spec["id"] + ".json")
+        _prev_cache = None
+        try:
+            if os.path.exists(_cache_fp):
+                _prev_cache = io.open(_cache_fp, encoding="utf-8").read()
+        except Exception:
+            _prev_cache = None
         res = fetch_one(spec, args, args.as_of)
         rec = to_record(spec, res, args.as_of)
         # 源停更守卫（2026-11-24 教训）：月频指标最新期落后 >3 个月 → 源已停更
@@ -1668,6 +1696,27 @@ def main():
         # 快照一致性守卫（2026-11-24 教训）：
         #   快照型源（同花顺/乐咕）在盘前或源滞后时会"回放旧值"，若原样落盘，
         #   同一数字会被记到两个不同交易日（实测 11-20 与 11-23 成交额完全相同）。
+        # 源回放**上一交易日**（值不同、期次是昨天）时，旧守卫抓不到：
+        # 2026-12-16 / 12-18 的 SECTOR_AMT 就是期次=昨天 → 今天没有事实、也没登记跳过。
+        if rec.get("data_period") and rec.get("current_state") and spec.get("freq") == "日":
+            _expect = args.as_of or _trade_day_of()
+            _dp = str(rec.get("data_period"))[:10]
+            if is_stale_daily(_dp, _expect, res.get("source"), spec["id"]):
+                _why2 = f"源未更新（最新期 {_dp} < 交易日 {str(_expect)[:10]}，疑似回放上一交易日）→ 不落盘"
+                print(f"{spec['id']:<16}{str(res.get('source') or ''):<16}{_dp:<12}{_why2[:60]}")
+                record_skip(spec["id"], _why2, _dp, {"source": res.get("source")})
+                # 还原 cache：fetch_one 已经把它覆盖成这期旧值了，留着就会
+                # 「cache 有值、facts 没有」→ 一致性校验报漂移（2026-12-21）。
+                try:
+                    if _prev_cache is None:
+                        if os.path.exists(_cache_fp):
+                            os.remove(_cache_fp)
+                    else:
+                        io.open(_cache_fp, "w", encoding="utf-8").write(_prev_cache)
+                except Exception:
+                    pass
+                miss += 1
+                continue
         if rec.get("data_period") and rec.get("current_state"):
             _cur = num_of((rec.get("current_state") or {}).get("数值"))
             _prev = _last_fact_value(spec["id"], rec["data_period"])
@@ -1677,6 +1726,14 @@ def main():
                 print(f"{spec['id']:<16}{str(res.get('source') or ''):<16}{rec['data_period']:<12}"
                       f"{str(_cur):<26}{_why} → 不落盘")
                 record_skip(spec["id"], _why, rec.get("data_period"), {"source": res.get("source")})
+                try:
+                    if _prev_cache is None:
+                        if os.path.exists(_cache_fp):
+                            os.remove(_cache_fp)
+                    else:
+                        io.open(_cache_fp, "w", encoding="utf-8").write(_prev_cache)
+                except Exception:
+                    pass
                 miss += 1
                 continue
 
@@ -1697,6 +1754,14 @@ def main():
         if ratio is not None and ratio > _block:
             print(f"{spec['id']:<16}{'—':<16}{rec['data_period']:<12}{'不可读（超时效倍率）':<26}未落盘")
             record_skip(spec["id"], f"超时效倍率 {ratio:.1f}×（>{_block}×）", rec.get("data_period"))
+            try:                                  # 同样要还原 cache，避免「cache 有值、facts 没有」
+                if _prev_cache is None:
+                    if os.path.exists(_cache_fp):
+                        os.remove(_cache_fp)
+                else:
+                    io.open(_cache_fp, "w", encoding="utf-8").write(_prev_cache)
+            except Exception:
+                pass
             miss += 1
             continue
         if ratio is not None and ratio > _TH.get("stale_warn", 2.0):

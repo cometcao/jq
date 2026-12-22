@@ -166,6 +166,17 @@ def check_duplicate_values(H):
             continue
         a, b = rows[-2], rows[-1]
         if a["value"] and b["value"] and abs(a["value"] - b["value"]) < 1e-12:
+            # 只有「两期在同一天被抓到」才像回放；若两期各自在各自交易日被抓到，
+            # 值相同是真的持平（DR007 连续 1.33 就是这种，2026-12-21 复核）。
+            _obs = []
+            for _r in (a, b):
+                _fp = os.path.join(ROOT, "data", "facts", str(_r.get("data_period"))[:10], f"{iid}.json")
+                try:
+                    _obs.append(str(json.load(io.open(_fp, encoding="utf-8")).get("observation_time") or "")[:10])
+                except Exception:
+                    _obs.append("")
+            if _obs[0] and _obs[1] and _obs[0] != _obs[1]:
+                continue
             add("WARN", "序列", f"{iid} 最近两期完全相同（{a['data_period']} / {b['data_period']} = {a['value']}）")
 
 
@@ -499,7 +510,13 @@ def _check_revision_chain():
                 continue
             n += 1
             if abs(last - h[per]) > max(abs(h[per]) * 0.002, 0.02):
-                add("ERROR", "修订", f"{iid}@{per} 末次修订值 {last} ≠ history {h[per]}（改过但没记录）")
+                # 措辞要分清两种：修订记录在、只是 history 没同步（本次 SECTOR_SHARE）；
+                # 还是根本没有修订记录（那才是"改过没记录"）。
+                _has_rev = bool([l for l in io.open(fp, encoding="utf-8").read().splitlines() if l.strip()])
+                add("ERROR", "修订",
+                    f"{iid}@{per} history={h[per]} ≠ revisions 末值 {last}"
+                    + ("（revisions 已记，history 未同步 → 跑 history.py）" if _has_rev
+                       else "（改过但没记录）"))
     add("INFO", "修订", f"修订链核对 {n} 个期次")
 
 
