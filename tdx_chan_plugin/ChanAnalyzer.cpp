@@ -6,6 +6,7 @@
 #include <limits>
 #include <tuple>
 #include <cstdio>
+#include <cstdlib>
 
 #ifndef CHAN_MIN_BI_SPAN
 #define CHAN_MIN_BI_SPAN 3
@@ -1428,6 +1429,88 @@ XDFindResult ChanAnalyzer::findXDOnFeatureSeq(
 }
 
 // ========================================================================
+// "前后两个无缺口的同向分型, 取更极端的那个"(顶取更高 / 底取更低)
+//
+// 触发场景: 一个无缺口分型 T1(第一种情况)确认后, 正常流程翻方向去找反向分型(底);
+// 但在反向分型出现之前, 原方向的特征序列里又形成了一个更极端的无缺口同向分型 T2
+// (T2 只存在于原方向的特征序列中). 此时线段终点应取 T2.
+//
+// 实现: 给定原方向特征序列的起点/方向, 在它的窗口里(候选位置在 cur_idx 之后,
+// boundary_idx 之前)找最极端的"无缺口"同向分型. 只读, 不改变扫描状态.
+// ========================================================================
+bool ChanAnalyzer::findMoreExtremeNoGap(
+        std::vector<StandardKLine>& working_df,
+        int seg_start, TopBotType seg_dir,
+        int cur_idx, double cur_price, int boundary_idx,
+        int& out_idx, double& out_price, int& out_next_start) {
+    out_idx = -1;
+    out_price = cur_price;
+    out_next_start = -1;
+
+    std::vector<FeatureSeqElement> seq;
+    bool hit = false;
+    for (const auto& e : seq_cache_) {
+        if (e.tail_start == seg_start && e.direction == static_cast<int>(seg_dir)) {
+            seq = e.seq;
+            hit = true;
+            break;
+        }
+    }
+    if (!hit) {
+        buildFeatureSeqInto(working_df, seg_start, seq);
+        if (static_cast<int>(seq.size()) < 6) return false;
+        processInclusions(seq, seg_dir);
+    }
+    if (static_cast<int>(seq.size()) < 6) return false;
+
+    TopBotType target = (seg_dir == BOT2TOP) ? TOP : BOT;
+    bool found = false;
+    double best_price = cur_price;
+    int best_i = -1;
+    for (int i = 0; i + 5 < static_cast<int>(seq.size()); i++) {
+        const FeatureSeqElement& e0 = seq[i];
+        const FeatureSeqElement& e2 = seq[i + 2];
+        const FeatureSeqElement& e3 = seq[i + 3];
+        const FeatureSeqElement& e4 = seq[i + 4];
+        const FeatureSeqElement& e5 = seq[i + 5];
+        if (e2.tb != target) continue;
+        bool frac = false;
+        bool gap = false;
+        if (seg_dir == BOT2TOP) {
+            frac = float_more(e2.orig_price, e0.orig_price) &&
+                   float_more(e2.orig_price, e4.orig_price) &&
+                   float_more(e3.orig_price, e5.orig_price);
+            gap = float_less(e0.orig_price, e3.orig_price);
+        } else {
+            frac = float_less(e2.orig_price, e0.orig_price) &&
+                   float_less(e2.orig_price, e4.orig_price) &&
+                   float_less(e3.orig_price, e5.orig_price);
+            gap = float_more(e0.orig_price, e3.orig_price);
+        }
+        if (!frac) continue;
+        if (e2.orig_market_idx <= cur_idx) continue;
+        if (e2.orig_market_idx >= boundary_idx) continue;
+        if (gap) gap = checkPreviousElemToAvoidXdGap(gap, seq, i, working_df);
+        if (gap) continue;                 // 只看无缺口(第一种情况)的分型
+        bool more_extreme = (target == TOP) ? float_more(e2.orig_price, best_price)
+                                            : float_less(e2.orig_price, best_price);
+        if (more_extreme) {
+            best_price = e2.orig_price;
+            best_i = i;
+            found = true;
+        }
+    }
+    if (!found) return false;
+    int new_i = best_i + 3;
+    out_idx = seq[best_i + 2].orig_market_idx;
+    out_price = seq[best_i + 2].orig_price;
+    out_next_start = (new_i < static_cast<int>(seq.size()))
+        ? seq[new_i].orig_market_idx
+        : out_idx + 1;
+    return true;
+}
+
+// ========================================================================
 // 线段端点极值修正 (repairXdExtremes)
 //
 // 缠论要求：线段的端点必须是该线段区间内的极值点。
@@ -1469,7 +1552,8 @@ void ChanAnalyzer::repairXdExtremes(std::vector<StandardKLine>& working_df) {
             //   · 右邻居是数据末尾 -> 跳过(位置不能由右边还有多少数据决定)
             //   · 自己或右邻居落在虚线区 -> 跳过(右侧尚未确认, 校正会随未来数据漂移)
             if (next >= static_cast<int>(working_df.size())) continue;
-            if (dashed_mode_ && (cur >= dashed_floor_idx_ || next >= dashed_floor_idx_)) continue;
+            // 不再因"右邻居在虚线区"而跳过: 端点应校正为该段极值(第78课),
+            // 否则端点位置会随虚线区起点移动而翻转(如 399006 的顶 11:27 <-> 09:46)。
             // 端点必须是自己前后两段并集 [prev, next] 内的极值
             int lo_span = (prev >= 0) ? prev + 1 : 0;
             int hi_span = (next < static_cast<int>(working_df.size()))
@@ -1773,6 +1857,35 @@ void ChanAnalyzer::defineXD(int initial_state) {
     seq_cache_.reserve(kSeqCacheCap + 1);
     seq_cache_tick_ = 0;
 
+    // ---- "前后两个无缺口的同向分型, 取更极端的那个" 的状态 ----
+    // 最近一次以无缺口(第一种情况)方式提交的端点: 其所在特征序列的 (起点, 方向) 与位置/价格
+    bool ng_valid = false;
+    int ng_seg_start = -1;
+    TopBotType ng_dir = NO_TOPBOT;
+    int ng_idx = -1;
+    double ng_price = 0.0;
+
+    auto tryExtendNoGap = [&](int boundary_idx) -> bool {
+        if (!ng_valid || dashed_mode_) return false;
+        int out_idx = -1;
+        int out_next_start = -1;
+        double out_price = ng_price;
+        if (!findMoreExtremeNoGap(working_df, ng_seg_start, ng_dir, ng_idx, ng_price,
+                                  boundary_idx, out_idx, out_price, out_next_start)) {
+            return false;
+        }
+        working_df[ng_idx].xd_tb = NO_TOPBOT;
+        TopBotType t2 = (ng_dir == BOT2TOP) ? TOP : BOT;
+        working_df[out_idx].xd_tb = t2;
+        working_df[out_idx].chan_price = out_price;
+        ng_idx = out_idx;
+        ng_price = out_price;
+        tail_start = out_next_start;
+        if (tail_start < out_idx) tail_start = out_idx;
+        direction = (t2 == TOP) ? TOP2BOT : BOT2TOP;
+        return true;
+    };
+
     while (tail_start < static_cast<int>(working_df.size())) {
         // ---- A3: 取 (tail_start, direction) 的特征序列 (缓存命中则零构建成本) ----
         SeqCacheEntry* cache_hit = nullptr;
@@ -1816,10 +1929,13 @@ void ChanAnalyzer::defineXD(int initial_state) {
                                                  direction, tail_start);
 
         if (result.found && result.pending) {
+            // 反向(待确认)候选之前, 原方向若已形成更极端的无缺口同向分型 -> 取更极端者
+            if (tryExtendNoGap(result.xd_market_idx)) continue;
             // 待确认端点: 提交标记, 记录为 pending, 并结束线段划分
             // 注意: 此时不能再做末端推断 —— 一个 pending 端点之后再造端点, 会出现
             // 两个"待确认"端点, 而按原文只有最后一个端点才可能是待确认。
             scan_pending = true;
+            ng_valid = false;
             working_df[result.xd_market_idx].xd_tb = result.xd_type;
             if (!dashed_mode_) {
                 // 第一个尚未确认的端点 -> 从这里开始进入虚线区(地板线)
@@ -1869,6 +1985,8 @@ void ChanAnalyzer::defineXD(int initial_state) {
                     continue;
                 }
             }
+            // 找不到反向候选: 原方向若还有更极端的无缺口同向分型, 取它并继续扫描
+            if (tryExtendNoGap(std::numeric_limits<int>::max())) continue;
             break;
         }
 
@@ -1937,17 +2055,40 @@ void ChanAnalyzer::defineXD(int initial_state) {
                     invalid = true;
                 }
                 if (invalid) {
-                    // (restoreTbData 只写 tb, 而线段阶段不读 tb -> 已移除, 结果不变)
-                    working_df[prev_idx].xd_tb = NO_TOPBOT;
+                    // 与另外两处回退同一规则: 只允许撤销虚线区(未确认)的端点。
+                    if (dashed_mode_ && prev_idx >= dashed_floor_idx_) {
+                        working_df[prev_idx].xd_tb = NO_TOPBOT;
+                        direction = (result.xd_type == TOP) ? TOP2BOT : BOT2TOP;
+                        tail_start = prev_idx;
+                        continue;
+                    }
+                    // 前一个端点是已确认的 -> 不可撤销。
+                    // 此时出现"顶低于已确认的底"(或对称), 说明反向段没走出来、前一段还在延伸:
+                    // 按"同向取更极端", 沿着前一段的方向继续找**更极端**的同类型端点。
+                    // (新端点提交后, cleanXdMarks 会保留更极端者, 偏高的旧端点自然被取代。)
                     direction = (result.xd_type == TOP) ? TOP2BOT : BOT2TOP;
-                    tail_start = prev_idx;
+                    tail_start = prev_idx + 1;
                     continue;
                 }
             }
         }
 
+        // 反向候选之前, 原方向若已形成更极端的无缺口同向分型 -> 取更极端者
+        if (tryExtendNoGap(xd_idx)) continue;
+
         working_df[xd_idx].xd_tb = result.xd_type;
         if (result.with_gap) gap_XD.push_back(xd_idx);
+
+        // 记录"取更极端"所需状态(仅无缺口=第一种情况)
+        if (!result.with_gap) {
+            ng_valid = true;
+            ng_seg_start = tail_start;
+            ng_dir = direction;
+            ng_idx = xd_idx;
+            ng_price = working_df[xd_idx].chan_price;
+        } else {
+            ng_valid = false;
+        }
 
         tail_start = result.next_market_start;
         if (!result.is_kg2_backstep && tail_start < xd_idx) {

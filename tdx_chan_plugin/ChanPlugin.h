@@ -300,6 +300,14 @@ private:
                                     int seq_pos, TopBotType direction,
                                     int tail_start_market);
 
+    // "前后两个无缺口的同向分型, 取更极端的那个"(顶取更高 / 底取更低的那个):
+    // 在原方向的特征序列 (seg_start, seg_dir) 里, 从 cur_idx 之后到 boundary_idx 之前,
+    // 找最极端的"无缺口"同向分型候选. 只读, 不改扫描状态.
+    bool findMoreExtremeNoGap(std::vector<StandardKLine>& working_df,
+                              int seg_start, TopBotType seg_dir,
+                              int cur_idx, double cur_price, int boundary_idx,
+                              int& out_idx, double& out_price, int& out_next_start);
+
     // Line segment gap detection (retained)
     bool kbarGapAsXdFull(const std::vector<StandardKLine>& working_df, int first_idx, int second_idx, int compare_idx);
 
