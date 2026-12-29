@@ -78,15 +78,22 @@ def write_series(iid, rows, unit, note="", full=None, overwrite=False, source=No
             except Exception:
                 continue
             if "data_period" in obj and obj.get("value") is not None:
-                seen[obj["data_period"]] = obj["value"]
+                # **保留 base_value**（2026-12-29 事故）：旧代码只记 value，然后重写时把
+                # 所有行的 base_value 都设成 value → 担保物 65100 亿被写成 6.51，
+                # 比价变成 3403×、深巡 52 错。
+                seen[obj["data_period"]] = {"value": obj["value"],
+                                            "base_value": obj.get("base_value", obj["value"]),
+                                            "source": obj.get("source")}
     for _r in rows:
         # 同时接受 (期次, 值) 元组与 {"data_period","value"} 字典。
         # 2026-12-03 事故：写成 `for p, v in rows`，对字典迭代会解包成两个键名，
         # 结果一行 {"data_period":"data_period","value":"value"} 混进序列，真实数据一条没写。
         if isinstance(_r, dict):
             p, v = _r.get("data_period"), _r.get("value")
+            _bv = _r.get("base_value", v)
         elif isinstance(_r, (list, tuple)) and len(_r) >= 2:
             p, v = _r[0], _r[1]
+            _bv = v
         else:
             continue
         if not p or v is None:
@@ -95,15 +102,17 @@ def write_series(iid, rows, unit, note="", full=None, overwrite=False, source=No
         # 把权威值悄悄改掉（2026-12-03 事故：11-27 的 1.37 被 FDR007 的 1.3745 覆盖）。
         if p in seen and not overwrite:
             continue
-        seen[p] = v
+        seen[p] = {"value": v, "base_value": _bv, "source": source}
     with io.open(fp, "w", encoding="utf-8") as f:
         f.write(json.dumps({"indicator_id": iid, "unit": unit, "note": note,
                             "generated_at": dt.datetime.now().isoformat(timespec="seconds")},
                            ensure_ascii=False) + "\n")
         for p in sorted(seen):
-            _row = {"data_period": p, "value": seen[p], "base_value": seen[p]}
-            if source:
-                _row["source"] = source
+            _s = seen[p] if isinstance(seen[p], dict) else {"value": seen[p], "base_value": seen[p]}
+            _row = {"data_period": p, "value": _s["value"], "base_value": _s.get("base_value", _s["value"])}
+            _src = _s.get("source") or source
+            if _src:
+                _row["source"] = _src
             f.write(json.dumps(_row, ensure_ascii=False) + "\n")
     return len(seen)
 
@@ -393,8 +402,12 @@ def append_from_facts(iid):
         except Exception:
             _changed = False
         if _changed:
+            # 保留这一行原有的「value : base_value」比例：担保物 value 已统一为亿元
+            # （value==base），不能被改回 6.36 万亿；MMF 的 value 是 15.82 万亿 则保持万亿。
+            _ov, _ob = _row.get("value"), _row.get("base_value")
+            _ratio = (_ov / _ob) if (_ov and _ob) else (1.0 / _sc if _sc else 1.0)
             _row["base_value"] = _b
-            _row["value"] = (_b / _sc) if _sc else _b
+            _row["value"] = round(_b * _ratio, 6) if _ratio else _b
             _row["source"] = f"revisions 修订同步（{_dp}）"
             synced += 1
     for f in glob.glob(os.path.join(ROOT, "data", "facts", "*", f"{iid}.json")):

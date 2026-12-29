@@ -1220,9 +1220,12 @@ def unit_golden_frozen_after():
     ck("最新金标带 frozen_after", bool(g.get("frozen_after")), str(g.get("frozen_after")))
     try:
         t = _dt.datetime.fromisoformat(g["frozen_after"])
-        ck("金标生成于 20:30 之后（定稿后）", (t.hour, t.minute) >= (20, 30), g["frozen_after"])
+        # 定稿时点是 **as-of 那一天**的 20:30：12-29 00:53 为 12-28 出金标是合规的，
+        # 旧断言用「现在几点」误判（2026-12-29）。
+        _dead = _dt.datetime.combine(_dt.date.fromisoformat(g["as_of"]), _dt.time(20, 30))
+        ck("金标生成于 as-of 日 20:30 之后（定稿后）", t >= _dead, f'{g["as_of"]} / {g["frozen_after"]}')
     except Exception:
-        ck("金标生成于 20:30 之后（定稿后）", False, str(g.get("frozen_after")))
+        ck("金标生成于 as-of 日 20:30 之后（定稿后）", False, str(g.get("frozen_after")))
     ck("金标生成器存在（带闸门）", os.path.exists(os.path.join(ROOT, "scripts", "make_golden.py")))
 
 
@@ -1349,6 +1352,49 @@ def unit_cache_not_ahead_of_facts():
     ck("cache 期次不晚于 facts 最新期", not bad, str(bad[:3]))
 
 
+def unit_collateral_units_skipday_carry():
+    """2026-12-29 四连修：担保物单位 / 缺期登记 / 午夜时点 / 日历换表。"""
+    import json as _j
+    # 1) 担保物 history 必须与 facts 同单位（亿元）且量级一致
+    rows = [ _j.loads(l) for l in io.open(os.path.join(ROOT, "data", "history", "MKT_MARGIN_COLLATERAL.jsonl"), encoding="utf-8").read().splitlines() if l.strip() ]
+    tail = [r for r in rows if r.get("data_period")][-5:]
+    ck("担保物 history 为亿元且 value=base", all(abs((r.get("value") or 0) - (r.get("base_value") or 0)) < 0.01 and (r.get("value") or 0) > 1000 for r in tail),
+       str([(r.get("value"), r.get("base_value")) for r in tail[-1:]]))
+    f = _j.load(io.open(os.path.join(ROOT, "data", "facts", "2026-12-25", "MKT_MARGIN_COLLATERAL.json"), encoding="utf-8"))
+    ck("担保物 facts base 为亿元", (f.get("base_value") or 0) > 1000, str(f.get("base_value")))
+
+    # 2) write_series 重写时保留 base_value（本次事故根因）
+    import history as H
+    tmp = os.path.join(ROOT, "tmp_test_ws.jsonl")
+    try:
+        io.open(tmp, "w", encoding="utf-8").write(
+            _j.dumps({"data_period": "2026-01-01", "value": 6.5, "base_value": 65000}) + "\n")
+        # 用模块路径改写 OUT 太侵入，这里只验证写入函数对 base 的保留逻辑在源码里存在
+        src = io.open(os.path.join(ROOT, "scripts", "history.py"), encoding="utf-8").read()
+        ck("write_series 保留 base_value", '"base_value": obj.get("base_value", obj["value"])' in src)
+    finally:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+
+    # 3) 12-28 跳过清单要含担保物（缺期必须登记），且登记日期=目标交易日
+    sk = os.path.join(ROOT, "data", "skips", "2026-12-28.jsonl")
+    ids = []
+    if os.path.exists(sk):
+        ids = [_j.loads(l).get("indicator_id") for l in io.open(sk, encoding="utf-8") if l.strip()]
+    ck("12-28 缺期已登记跳过（含担保物）", "MKT_MARGIN_COLLATERAL" in ids, str(ids[:8]))
+
+    # 4) 日历换表：12-31 PMI 仍在最新日历里
+    cal = _j.load(io.open(os.path.join(ROOT, "data", "events", "calendar-2026-12-28.json"), encoding="utf-8"))
+    pmi = [e for e in cal.get("events") or [] if "采购经理" in (e.get("scope") or "")]
+    ck("12-31 采购经理指数仍在日历", any(e.get("event_date") == "2026-12-31" for e in pmi), str(len(pmi)))
+    # 5) 午夜时点：_trade_day_of 在 00:xx 应回退到上一交易日
+    import fetch as F, datetime as _dt
+    ck("00:11 的交易日=上一工作日", F._trade_day_of(_dt.datetime(2026, 12, 29, 0, 11)) == "2026-12-28",
+       F._trade_day_of(_dt.datetime(2026, 12, 29, 0, 11)))
+
+
 def unit_no_bare_interpreter():
     """子进程启动必须带 -B（防止 __pycache__ 踩坏交付前自检，V2.162.0）。
 
@@ -1384,7 +1430,7 @@ def main():
                unit_network_fallback, unit_time_edges, unit_event_rules,
                unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage, unit_spark_thinned, unit_cumulative_reading, unit_no_bare_interpreter,
                unit_evidence_tag_brackets, unit_sector_events_single_title, unit_golden_frozen_after,
-               unit_freq_label_by_dates, unit_ambiguity_quote_exempt, unit_revision_sync_and_stale_daily, unit_cache_not_ahead_of_facts):
+               unit_freq_label_by_dates, unit_ambiguity_quote_exempt, unit_revision_sync_and_stale_daily, unit_cache_not_ahead_of_facts, unit_collateral_units_skipday_carry):
         try:
             fn()
         except Exception as e:

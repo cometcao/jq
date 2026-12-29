@@ -69,9 +69,16 @@ def gate(as_of, after=(20, 30), cooldown_min=5):
     """返回 (是否通过, 说明列表)。"""
     now = dt.datetime.now()
     msgs, ok = [], True
-    if (now.hour, now.minute) < after:
+    # 定稿时点是 **as-of 那一天**的 20:30，不是"现在几点"：
+    # 2026-12-29 00:49 为 12-28 出金标时曾用 now.hour<20:30 误判成"未定稿"。
+    try:
+        _deadline = dt.datetime.combine(dt.date.fromisoformat(str(as_of)[:10]),
+                                        dt.time(after[0], after[1]))
+    except Exception:
+        _deadline = None
+    if _deadline is not None and now < _deadline:
         ok = False
-        msgs.append(f"现在 {now:%H:%M} 早于定稿时点 {after[0]:02d}:{after[1]:02d}"
+        msgs.append(f"现在 {now:%Y-%m-%d %H:%M} 早于 {as_of} 的定稿时点 {after[0]:02d}:{after[1]:02d}"
                     "（龙虎榜/大宗此时未定稿）")
     # 最近修订必须已经"静默"了 cooldown_min 分钟
     import state as S

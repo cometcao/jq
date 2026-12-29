@@ -15,6 +15,7 @@
 """
 import argparse
 import datetime as dt
+import glob
 import io
 import json
 import os
@@ -616,6 +617,33 @@ def main():
     events, errors = collect(today, a.days, company=a.company)
 
     records = _dedupe_events([to_event_record(e) for e in events])
+    # **跨年换表兜底**（2026-12-29）：统计局把「2026 年发布日程」整页换成「2027 年」后，
+    # 12-31 的采购经理指数从日历里消失（原表已不在网页上）。上月日历里仍未过的预定事件，
+    # 若新日历没有同 (日期, 类型, 标题) 的事件，就原样继承并标 carried_from。
+    try:
+        _prev = sorted(glob.glob(os.path.join(OUT, "calendar-*.json")))
+        _prev = [p for p in _prev if os.path.basename(p)[9:-5] < as_of]
+        if _prev:
+            _pd = json.load(io.open(_prev[-1], encoding="utf-8"))
+            _have = {(e.get("event_date"), e.get("event_type"), e.get("scope")) for e in records}
+            _n = 0
+            for _e in _pd.get("events") or []:
+                if _e.get("event_status") != "未来预定":
+                    continue
+                if _e.get("event_date", "") < as_of or _e.get("event_date", "") > (today + dt.timedelta(days=a.days)).isoformat():
+                    continue
+                _k = (_e.get("event_date"), _e.get("event_type"), _e.get("scope"))
+                if _k in _have:
+                    continue
+                _e2 = dict(_e)
+                records.append(_e2)
+                _have.add(_k)
+                _n += 1
+            if _n:
+                records = _dedupe_events(records)
+                print(f"沿用上一份日历的未过期预定事件 {_n} 项（源换表/缺表兜底）")
+    except Exception as _e:
+        errors.append(f"carry_forward: {type(_e).__name__}: {str(_e)[:80]}")
     verrs = validate_events(records)
     if verrs:
         print(f"✗ 事件记录不符合 event.schema.json（{len(verrs)} 处），未写入：")

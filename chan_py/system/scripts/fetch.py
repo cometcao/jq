@@ -1490,6 +1490,10 @@ def _last_fact_value(iid, cur_period):
 
 # ---------------------------------------------------------------- 跳过登记表（A：禁止静默失败）
 SKIP_DIR = os.path.join(ROOT, "data", "skips")
+# 跳过登记按**目标交易日**落盘，不是按运行日（2026-12-29 事故）：
+# 00:11 跑的日更，as-of 仍是 12-28，但 record_skip 用 date.today() 写进了 12-29.jsonl；
+# state 读 as_of 日的 skips → 当天的"跳过"全部查无此项。
+_SKIP_DAY = None
 
 
 def record_skip(iid, reason, data_period=None, extra=None):
@@ -1500,7 +1504,7 @@ def record_skip(iid, reason, data_period=None, extra=None):
     """
     try:
         os.makedirs(SKIP_DIR, exist_ok=True)
-        day = dt.date.today().isoformat()
+        day = _SKIP_DAY or dt.date.today().isoformat()
         rec = {"at": dt.datetime.now().isoformat(timespec="seconds"), "indicator_id": iid,
                "reason": reason, "data_period": data_period, "extra": extra or {}}
         _fp = os.path.join(SKIP_DIR, day + ".jsonl")
@@ -1528,7 +1532,7 @@ def record_skip(iid, reason, data_period=None, extra=None):
 def clear_skip(iid, day=None):
     """指标当日后来抓成功了 → 把它的"跳过"登记删掉，避免元信息显示已解决的失败。"""
     try:
-        day = day or dt.date.today().isoformat()
+        day = day or _SKIP_DAY or dt.date.today().isoformat()
         fp = os.path.join(SKIP_DIR, day + ".jsonl")
         if not os.path.exists(fp):
             return
@@ -1658,6 +1662,8 @@ def main():
     write_json(os.path.join(ROOT, "data", "provenance.json"), prov)
 
     ids = args.ids or [s["id"] for s in SPECS]
+    global _SKIP_DAY
+    _SKIP_DAY = str(args.as_of or _trade_day_of())[:10]      # 跳过登记按目标交易日，不按运行日
     print(f"{'指标':<16}{'源':<16}{'数据期':<12}{'值':<26}备注")
     print("-" * 96)
     ok = miss = 0
@@ -1720,8 +1726,14 @@ def main():
         if rec.get("data_period") and rec.get("current_state"):
             _cur = num_of((rec.get("current_state") or {}).get("数值"))
             _prev = _last_fact_value(spec["id"], rec["data_period"])
+            # 「盘中未收盘」只在**运行日 == 数据期**时成立：00:11 的日更（运行日 12-29、
+            # as-of 12-28）被 now().hour=0 判成「盘中值（00:00 未收盘）」→ 全部误杀（2026-12-29）。
+            _now = dt.datetime.now()
+            _guard_hour = (_now.hour
+                           if _now.date().isoformat() == str(args.as_of or _trade_day_of())[:10]
+                           else None)
             _skip, _why = should_skip_snapshot(_cur, _prev, res.get("source"),
-                                               dt.datetime.now().hour, spec["freq"])
+                                               _guard_hour, spec["freq"])
             if _skip:
                 print(f"{spec['id']:<16}{str(res.get('source') or ''):<16}{rec['data_period']:<12}"
                       f"{str(_cur):<26}{_why} → 不落盘")
@@ -1780,6 +1792,14 @@ def main():
             note = (note + " " if note else "") + "失败：" + str(res.get("errors"))[:36]
         if rec["missing_type"] != "none" and rec["missing_type"] != "stale":
             record_skip(spec["id"], "取数失败", rec.get("data_period"), {"errors": str(res.get("errors"))[:120]})
+        # 日频指标：源最新期 < 目标交易日 → 今日目标期缺数，必须登记（2026-12-29：
+        # MKT_MARGIN_COLLATERAL 当天源只到 12-25，12-28 没事实也没跳过记录）。
+        elif (rec.get("data_period") and spec.get("freq") == "日"
+              and str(rec["data_period"])[:10] < str(args.as_of or _trade_day_of())[:10]):
+            _tgt = str(args.as_of or _trade_day_of())[:10]
+            record_skip(spec["id"],
+                        f"源最新期 {str(rec['data_period'])[:10]} < 交易日 {_tgt}（数据尚未发布）",
+                        rec.get("data_period"), {"source": res.get("source")})
         print(f"{spec['id']:<16}{str(res.get('source') or '—'):<16}{rec['data_period']:<12}{str(val):<26}{note}")
         ok += rec["missing_type"] == "none"
         miss += rec["missing_type"] != "none"
