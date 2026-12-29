@@ -463,7 +463,7 @@ def backfill_margin_sz(days=15):
                 if len(data) == 1:
                     v = float(str(data[0].get("jrrzye") or 0).replace(",", ""))
                     if 100 < v < 100000:
-                        rows.append({"data_period": d.isoformat(), "value": v})
+                        rows.append({"data_period": d.isoformat(), "value": v, "base_value": v, "source": "深市两融·szse 回补"})
                         added += 1
             except Exception:
                 pass

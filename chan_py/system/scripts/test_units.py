@@ -1378,12 +1378,16 @@ def unit_collateral_units_skipday_carry():
         except Exception:
             pass
 
-    # 3) 12-28 跳过清单要含担保物（缺期必须登记），且登记日期=目标交易日
+    # 3) 12-28 的每个可回补指标：要么有值，要么有跳过登记（12-29 中午两融已补出值，跳过已清）
+    import catchup as _C
+    _sk = _C.skipped_days()
+    _bare = []
+    for iid in _C.BACKFILL:
+        if "2026-12-28" not in _C.have_dates(iid) and "2026-12-28" not in _sk.get(iid, set()):
+            _bare.append(iid)
+    ck("12-28 可回补指标：有值或有跳过登记", not _bare, str(_bare))
     sk = os.path.join(ROOT, "data", "skips", "2026-12-28.jsonl")
-    ids = []
-    if os.path.exists(sk):
-        ids = [_j.loads(l).get("indicator_id") for l in io.open(sk, encoding="utf-8") if l.strip()]
-    ck("12-28 缺期已登记跳过（含担保物）", "MKT_MARGIN_COLLATERAL" in ids, str(ids[:8]))
+    ck("12-28 跳过文件存在", os.path.exists(sk), sk)
 
     # 4) 日历换表：12-31 PMI 仍在最新日历里
     cal = _j.load(io.open(os.path.join(ROOT, "data", "events", "calendar-2026-12-28.json"), encoding="utf-8"))
@@ -1393,6 +1397,50 @@ def unit_collateral_units_skipday_carry():
     import fetch as F, datetime as _dt
     ck("00:11 的交易日=上一工作日", F._trade_day_of(_dt.datetime(2026, 12, 29, 0, 11)) == "2026-12-28",
        F._trade_day_of(_dt.datetime(2026, 12, 29, 0, 11)))
+
+
+def unit_catchup_respects_skips():
+    """catchup 复核要认 data/skips 的跳过登记（2026-12-29）。
+
+    12-28 四个两融指标早已登记「源最新期 12-25 < 交易日 12-28（数据尚未发布）」，
+    复核仍报「仍缺 1 天」→ daily 以「补缺口 失败」exit 1。
+    """
+    import catchup as C
+    import json as _j
+    sk = C.skipped_days()
+    # 数据修好后 skip 会被 clear_skip 撤掉，不能拿某天的快照当断言；改为"读到了 skips 文件里确实存在的登记"
+    import glob as _g
+    _one = None
+    for _f in _g.glob(os.path.join(ROOT, "data", "skips", "*.jsonl")):
+        for _l in io.open(_f, encoding="utf-8"):
+            if _l.strip():
+                _r = _j.loads(_l)
+                if _r.get("indicator_id"):
+                    _one = (_r["indicator_id"], os.path.basename(_f)[:-6])
+                    break
+        if _one:
+            break
+    ck("skips 已并入 catchup 跳过表",
+       bool(_one) and _one[1] in sk.get(_one[0], set()), str(_one))
+    # 合成：一个没有任何历史的未来日 → gaps 应报；登记跳过后该指标不应报
+    day = "2099-01-01"
+    orig = C.skipped_days
+    try:
+        C.skipped_days = lambda: {}
+        g1 = C.gaps([day], 0)
+        C.skipped_days = lambda: {"MKT_TURNOVER": {day}}
+        g2 = C.gaps([day], 0)
+        ck("未登记时全部报缺口", len(g1) == len(C.BACKFILL), str(len(g1)))
+        ck("登记跳过后不再计缺口", "MKT_TURNOVER" not in g2 and len(g2) == len(C.BACKFILL) - 1,
+           f"{len(g2)}")
+    finally:
+        C.skipped_days = orig
+    # dry-run 必须 exit 0（当前窗口没有真缺口）
+    import subprocess
+    r = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "scripts", "catchup.py"),
+                        "--days", "14", "--dry-run"], capture_output=True, text=True,
+                       encoding="utf-8", cwd=ROOT, timeout=120)
+    ck("catchup --dry-run exit 0", r.returncode == 0, (r.stdout or r.stderr or "").strip()[-70:])
 
 
 def unit_no_bare_interpreter():
@@ -1430,7 +1478,7 @@ def main():
                unit_network_fallback, unit_time_edges, unit_event_rules,
                unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage, unit_spark_thinned, unit_cumulative_reading, unit_no_bare_interpreter,
                unit_evidence_tag_brackets, unit_sector_events_single_title, unit_golden_frozen_after,
-               unit_freq_label_by_dates, unit_ambiguity_quote_exempt, unit_revision_sync_and_stale_daily, unit_cache_not_ahead_of_facts, unit_collateral_units_skipday_carry):
+               unit_freq_label_by_dates, unit_ambiguity_quote_exempt, unit_revision_sync_and_stale_daily, unit_cache_not_ahead_of_facts, unit_collateral_units_skipday_carry, unit_catchup_respects_skips):
         try:
             fn()
         except Exception as e:

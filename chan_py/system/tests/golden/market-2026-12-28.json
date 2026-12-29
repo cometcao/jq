@@ -1,6 +1,6 @@
 {
   "as_of": "2026-12-28",
-  "frozen_after": "2026-12-29T00:53:00",
+  "frozen_after": "2026-12-29T12:13:30",
   "note": "数值金标；每条含 derivation。由 scripts/make_golden.py 在定稿后生成。",
   "values": {
     "MKT_M2_YOY": {
@@ -29,18 +29,18 @@
       "derivation": "中债官方曲线 10Y（B）"
     },
     "MKT_MARGIN_BAL": {
-      "value": 21644.99,
-      "period": "2026-12-25",
+      "value": 21599.88,
+      "period": "2026-12-28",
       "derivation": "交易所两融汇总"
     },
     "MKT_MARGIN_BAL_SZ": {
-      "value": 10218.4,
-      "period": "2026-12-25",
+      "value": 10184.9,
+      "period": "2026-12-28",
       "derivation": "深交所 ShowReport（B）"
     },
     "MKT_MARGIN_COLLATERAL": {
-      "value": 6.36,
-      "period": "2026-12-25",
+      "value": 6.33,
+      "period": "2026-12-28",
       "derivation": "两融担保物总价值"
     },
     "MKT_MMF_SCALE": {
@@ -91,9 +91,9 @@
     },
     "融资÷担保物": {
       "op": "ratio",
-      "lhs": 21644.99,
-      "rhs": 63600.0,
-      "value": 34.03,
+      "lhs": 21599.88,
+      "rhs": 63300.0,
+      "value": 34.12,
       "tol": 0.4
     }
   }

@@ -78,13 +78,41 @@ def _first_dates():
     return out
 
 
+def skipped_days():
+    """有合法跳过登记的 (指标, 日) → {iid: {day}}。
+
+    2026-12-29：12-28 的四个两融指标早已在 data/skips/2026-12-28.jsonl 登记
+    「源最新期 2026-12-25 < 交易日 2026-12-28（数据尚未发布）」，但 catchup 复核
+    只认 history 有没有这一期 → 仍报「缺 1 天」，daily 以「补缺口 失败」exit 1。
+    跳过登记就是合法理由：有登记（且指标在该 day 的文件里）就不该再计成缺口。
+    """
+    out = {}
+    for fp in glob.glob(os.path.join(ROOT, "data", "skips", "*.jsonl")):
+        day = os.path.basename(fp)[:-6]
+        try:
+            for line in io.open(fp, encoding="utf-8"):
+                if not line.strip():
+                    continue
+                try:
+                    r = json.loads(line)
+                except Exception:
+                    continue
+                iid = r.get("indicator_id")
+                if iid:
+                    out.setdefault(iid, set()).add(day)
+        except Exception:
+            continue
+    return out
+
+
 def gaps(ref_days, allow_lag=0):
     """每序列缺哪些参照日。allow_lag=1 表示 T+1 披露的序列允许缺最后一天。"""
     res = {}
+    _sk = skipped_days()
     for iid in BACKFILL:
         hs = have_dates(iid)
         ref = ref_days[: len(ref_days) - allow_lag] if allow_lag else ref_days
-        miss = [d for d in ref if d not in hs]
+        miss = [d for d in ref if d not in hs and d not in _sk.get(iid, set())]
         if miss:
             res[iid] = miss
     return res
@@ -107,16 +135,23 @@ def main():
     # 否则每次 daily 都会先把每个序列全量回补一遍（2026-12-04：17 分钟纯浪费）。
     _today = ref[-1]
     _first = _first_dates()
+    _sk = skipped_days()
     before = {}
     for iid in BACKFILL:
         hs = have_dates(iid)
         end = -1 if iid in lag1 else -1
         r = [d for d in ref[:end] if d < _today and d >= _first.get(iid, "0000")]
-        miss = [d for d in r if d not in hs]
+        miss = [d for d in r if d not in hs and d not in _sk.get(iid, set())]
         if miss:
             before[iid] = miss
 
     print(f"参照交易日({len(ref)})：{ref[0]} ~ {ref[-1]}")
+    _excused = [(iid, d) for iid in BACKFILL for d in ref[:-1]
+                if d >= _first.get(iid, "0000") and d not in have_dates(iid)
+                and d in _sk.get(iid, set())]
+    if _excused:
+        print(f"（已登记跳过、不计缺口：{len(_excused)} 条 —— "
+              + "；".join(f"{i}@{d}" for i, d in _excused[:4]) + ("…" if len(_excused) > 4 else "") + "）")
     if not before:
         print("✓ 无缺口")
     else:
@@ -154,7 +189,7 @@ def main():
     for iid in BACKFILL:
         hs = have_dates(iid)
         r = [d for d in ref[:-1] if d < _today and d >= _first.get(iid, "0000")]
-        miss = [d for d in r if d not in hs]
+        miss = [d for d in r if d not in hs and d not in _sk.get(iid, set())]
         if miss:
             after[iid] = miss
     print("\n复核：")
