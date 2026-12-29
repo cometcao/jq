@@ -65,19 +65,113 @@ MAX_RETRIES = 2
 RETRY_BACKOFF = 1.5  # 秒
 
 # -------------------- baostock 金融数据工具 --------------------
+def _fs(value):
+    try:
+        return float(value) if value not in (None, '') else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _query_annual_profit(code_bs, start_year, debug=False):
+    """取最近一期「已披露」年报：返回 (year, net_profit, revenue, total_share)。
+
+    不能在 1 月固定查 current_year-1 的 Q4：那时上一年的年报还没披露，
+    baostock 返回空 → 规则③/⑫ 每年年初会整段失灵。这里向前找最多 3 年。
+    """
+    for year in range(start_year, start_year - 3, -1):
+        try:
+            rs = bs.query_profit_data(code=code_bs, year=year, quarter=4)
+            row = None
+            while (rs.error_code == '0') & rs.next():
+                row = rs.get_row_data()
+                break
+            if row:
+                return (year,
+                        _fs(row[6]) if len(row) > 6 else None,
+                        _fs(row[8]) if len(row) > 8 else None,
+                        _fs(row[9]) if len(row) > 9 else None)
+        except Exception as e:
+            if debug:
+                print(f"  [!] baostock {year} 年报利润表查询失败: {e}")
+    return None, None, None, None
+
+
+def _query_latest_total_share(code_bs, current_year, debug=False):
+    """最新一期季报的 totalShare（年报的总股本可能已因回购/增发而过期）。"""
+    today = datetime.date.today()
+    cands = []
+    for y in (current_year, current_year - 1):
+        for q in (3, 2, 1):
+            m = q * 3
+            end = datetime.date(y, m + 1, 1) - datetime.timedelta(days=1) if m < 12 else datetime.date(y, 12, 31)
+            if end <= today:          # 还没结束的季度不用去问（1月会空查 3 次）
+                cands.append((y, q))
+    cands = sorted(set(cands), reverse=True)
+    for y, q in cands:
+        try:
+            rs = bs.query_profit_data(code=code_bs, year=y, quarter=q)
+            row = None
+            while (rs.error_code == '0') & rs.next():
+                row = rs.get_row_data()
+                break
+            if row and len(row) > 9:
+                share = _fs(row[9])
+                if share:
+                    return share
+        except Exception as e:
+            if debug:
+                print(f"  [!] baostock {y}Q{q} 总股本查询失败: {e}")
+    return None
+
+
+_BSE_PREFIXES = ('43', '83', '87', '88', '92')  # 北交所；400/420 是老两网/老三板，不能算北交所
+
+
 def _bs_code(raw_code: str) -> str:
     code = raw_code.split('.')[0]
     suffix = raw_code.split('.')[1].lower() if '.' in raw_code else ''
-    prefix = 'sh' if suffix in ('sh', 'sha', 'xshg') else 'sz'
+    if suffix in ('sh', 'sha', 'xshg'):
+        prefix = 'sh'
+    elif suffix in ('bj', 'bse'):
+        prefix = 'bj'
+    elif suffix in ('sz', 'szs', 'sze', 'xshe'):
+        prefix = 'sz'
+    elif code.startswith(_BSE_PREFIXES):
+        prefix = 'bj'
+    elif code.startswith('6'):
+        prefix = 'sh'
+    else:
+        prefix = 'sz'
     return f"{prefix}.{code}"
 
 def _get_board(raw_code: str) -> str:
     code = raw_code.split('.')[0]
-    if code.startswith('688'):
+    if code.startswith(('688', '689')):
         return '科创板'
     if code.startswith(('300', '301')):
         return '创业板'
+    if code.startswith(_BSE_PREFIXES):
+        return '北交所'
     return '主板'
+
+# -------------------- 交易类退市「可能触发」阈值（2026-12-29 新增） --------------------
+# 交易所规则：
+#   面值：沪深连续 20 个交易日收盘价 <1 元、北交所 60 个交易日 → 终止上市；
+#         首次收盘价 <1 元 / 连续 10 个交易日 <1 元 → 须披露「可能被终止上市」风险提示。
+#   市值：主板 5 亿元、科创板/创业板 3 亿元（20 日）；北交所 3 亿元（60 日）。
+# 本过滤器采用更严的「可能触发」口径：不等 20/60 日走完，只要最新收盘价 <1 元
+# 或最新总市值 < 对应板块阈值，就直接剔除（不交给 LLM）。
+DELISTING_FACE_VALUE_PRICE = 1.0
+DELISTING_MARKET_CAP = {
+    '主板': 5e8,
+    '科创板': 3e8,
+    '创业板': 3e8,
+    '北交所': 3e8,
+}
+DELISTING_DAYS = {'主板': 20, '科创板': 20, '创业板': 20, '北交所': 60}
+# 交易类退市：连续 120 个交易日（不含全天停牌日）累计成交量下限（股）
+DELISTING_VOLUME_LIMITS = {'主板': 5_000_000, '科创板': 2_000_000,
+                           '创业板': 2_000_000, '北交所': 1_000_000}
 
 _bs_logged_in = False
 
@@ -115,10 +209,11 @@ def _check_financial_rules(code: str, raw_code: str, debug: bool = False) -> Tup
 
     # ---- 日K线 ----
     end_date = datetime.datetime.now().strftime('%Y-%m-%d')
-    start_date = (datetime.datetime.now() - datetime.timedelta(days=120)).strftime('%Y-%m-%d')
+    # 260 个自然日 ≈ 178 个交易日，够算「连续120个交易日累计成交量」这一条
+    start_date = (datetime.datetime.now() - datetime.timedelta(days=260)).strftime('%Y-%m-%d')
     daily_rows = []
     try:
-        rs = bs.query_history_k_data_plus(code_bs, "date,close,isST",
+        rs = bs.query_history_k_data_plus(code_bs, "date,close,isST,tradestatus,volume",
                                            start_date=start_date, end_date=end_date,
                                            frequency="d", adjustflag="3")
         while (rs.error_code == '0') & rs.next():
@@ -127,40 +222,71 @@ def _check_financial_rules(code: str, raw_code: str, debug: bool = False) -> Tup
         if debug:
             print(f"  [!] baostock k线查询失败: {e}")
 
+    # baostock 停牌日也会返回一行（close 沿用前收盘价、tradestatus=0），不能计入「连续交易日」
+    trading_rows = [row for row in daily_rows if len(row) < 4 or row[3] != '0']
+
+    def _row_close(row):
+        try:
+            return float(row[1]) if row[1] else None
+        except (ValueError, TypeError):
+            return None
+
     close = None
     is_st = None
     max_below_1 = 0
-    if daily_rows:
-        try:
-            close_val = daily_rows[-1][1]
-            close = float(close_val) if close_val else None
-        except (ValueError, TypeError):
-            pass
-        try:
-            is_st = daily_rows[-1][2] if len(daily_rows[-1]) > 2 else None
-        except:
-            pass
+    cur_below_1 = 0
+    last_row = trading_rows[-1] if trading_rows else (daily_rows[-1] if daily_rows else None)
+    if last_row is not None:
+        close = _row_close(last_row)
+        is_st = last_row[2] if len(last_row) > 2 else None
+    if trading_rows:
         below = 0
-        for row in daily_rows:
-            try:
-                val = row[1]
-                if val and float(val) < 1.0:
-                    below += 1
-                    max_below_1 = max(max_below_1, below)
-                else:
-                    below = 0
-            except:
-                pass
+        for row in trading_rows:
+            val = _row_close(row)
+            if val is not None and val < DELISTING_FACE_VALUE_PRICE:
+                below += 1
+                max_below_1 = max(max_below_1, below)
+            else:
+                below = 0
+        for row in reversed(trading_rows):
+            val = _row_close(row)
+            if val is not None and val < DELISTING_FACE_VALUE_PRICE:
+                cur_below_1 += 1
+            else:
+                break
 
-    # Rule ①
-    if max_below_1 >= 20:
+    # Rule ①：已触发（连续 N 日）或「可能触发」（最新收盘价 <1 元，不等 20/60 日走完）
+    face_value_days = DELISTING_DAYS.get(board, 20)
+    if max_below_1 >= face_value_days:
         violations.append({"rule": "1", "severity": "high",
                            "year": current_year,
-                           "description": f"连续{max_below_1}日收盘价<1元"})
+                           "description": f"连续{max_below_1}日收盘价<1元（已触发面值退市）"})
+    elif close is not None and close < DELISTING_FACE_VALUE_PRICE:
+        violations.append({"rule": "1", "severity": "high",
+                           "year": current_year,
+                           "description": f"最新收盘价{close:.2f}元<1元（连续{cur_below_1}日，可能触发面值退市）"})
     elif close is not None:
-        summary.append(f"- 最新收盘价: {close:.2f}元，连续<1元: {max_below_1}日（规则①通过）")
+        summary.append(f"- 最新收盘价: {close:.2f}元，连续<1元: {cur_below_1}日（规则①通过）")
     else:
         summary.append(f"- 收盘价数据获取失败，规则①无法核验")
+
+    # Rule ①（交易类补充）：连续 120 个交易日累计成交量过低 → 终止上市
+    vol_limit = DELISTING_VOLUME_LIMITS.get(board)
+    if vol_limit and len(trading_rows) >= 120:
+        vols = []
+        for row in trading_rows[-120:]:
+            vol = _fs(row[4]) if len(row) > 4 else None
+            if vol is None:
+                vols = None
+                break
+            vols.append(vol)
+        if vols is not None:
+            vol_sum = sum(vols)
+            if vol_sum < vol_limit:
+                violations.append({"rule": "1", "severity": "high", "year": current_year,
+                                   "description": f"连续120个交易日累计成交量{vol_sum/1e4:.0f}万股<{vol_limit/1e4:.0f}万股（交易类退市）"})
+            else:
+                summary.append(f"- 120日累计成交量{vol_sum/1e4:.0f}万股≥{vol_limit/1e4:.0f}万股（规则①通过）")
 
     # Rule ④
     if is_st == '1':
@@ -172,40 +298,26 @@ def _check_financial_rules(code: str, raw_code: str, debug: bool = False) -> Tup
     else:
         summary.append(f"- ST状态: 未获取，规则④无法核验")
 
-    # ---- 年报利润表 ----
-    net_profit = None
-    revenue = None
-    total_share = None
-    try:
-        rs = bs.query_profit_data(code=code_bs, year=report_year, quarter=4)
-        while (rs.error_code == '0') & rs.next():
-            r = rs.get_row_data()
-            try:
-                net_profit = float(r[6]) if r[6] else None
-            except (ValueError, TypeError, IndexError):
-                pass
-            try:
-                revenue = float(r[8]) if r[8] else None
-            except (ValueError, TypeError, IndexError):
-                pass
-            try:
-                total_share = float(r[9]) if r[9] else None
-            except (ValueError, TypeError, IndexError):
-                pass
-            break
-    except Exception as e:
-        if debug:
-            print(f"  [!] baostock 利润表查询失败: {e}")
+    # ---- 最近一期「已披露」年报（1月年报未出时向前回退，避免 ③⑫ 年初整段失灵） ----
+    report_year, net_profit, revenue, total_share = _query_annual_profit(
+        code_bs, current_year - 1, debug=debug)
 
-    if net_profit is not None:
-        summary.append(f"- {report_year}年归母净利润: {net_profit/1e8:.2f}亿元")
-    if revenue is not None:
-        summary.append(f"- {report_year}年营业收入: {revenue/1e8:.2f}亿元")
+    # 年报的 totalShare 可能已因回购/增发过期；有最新季报就覆盖
+    latest_share = _query_latest_total_share(code_bs, current_year, debug=debug)
+    if latest_share is not None:
+        total_share = latest_share
+
+    if report_year is not None:
+        if net_profit is not None:
+            # baostock 的 netProfit 是合并净利润（含少数股东），不是归母净利润
+            summary.append(f"- {report_year}年净利润(合并，含少数股东): {net_profit/1e8:.2f}亿元")
+        if revenue is not None:
+            summary.append(f"- {report_year}年营业收入(baostock MBRevenue=主营收入): {revenue/1e8:.2f}亿元")
     if total_share is not None:
         summary.append(f"- 总股本: {total_share/1e8:.2f}亿股")
 
     # Rule ③
-    rev_threshold = 1e8 if board in ('科创板', '创业板') else 3e8
+    rev_threshold = {'科创板': 1e8, '创业板': 1e8, '北交所': 5e7}.get(board, 3e8)
     if net_profit is not None and revenue is not None:
         if net_profit < 0 and revenue < rev_threshold:
             violations.append({"rule": "3", "severity": "high", "year": report_year,
@@ -216,37 +328,37 @@ def _check_financial_rules(code: str, raw_code: str, debug: bool = False) -> Tup
     else:
         summary.append(f"- 利润数据缺失，规则③无法核验")
 
-    # Rule ⑫
-    if board == '主板' and close is not None and total_share is not None:
+    # Rule ⑫：分板块市值退市（已触发 + 可能触发）
+    cap_threshold = DELISTING_MARKET_CAP.get(board, 5e8)
+    cap_days = DELISTING_DAYS.get(board, 20)
+    if close is not None and total_share is not None:
         market_cap = close * total_share
-        summary.append(f"- 总市值: {market_cap/1e8:.2f}亿元")
-        if market_cap < 5e8:
-            max_below_5b = 0
+        summary.append(f"- 总市值: {market_cap/1e8:.2f}亿元（{board}阈值 {cap_threshold/1e8:.0f}亿）")
+        if market_cap < cap_threshold:
+            max_below_cap = 0
             mc_below = 0
-            for row in daily_rows:
-                try:
-                    if row[1]:
-                        cap = float(row[1]) * total_share
-                        if cap < 5e8:
-                            mc_below += 1
-                            max_below_5b = max(max_below_5b, mc_below)
-                        else:
-                            mc_below = 0
-                except:
-                    pass
-            if max_below_5b >= 20:
+            cur_below_cap = 0
+            for row in trading_rows:
+                val = _row_close(row)
+                if val is not None and val * total_share < cap_threshold:
+                    mc_below += 1
+                    max_below_cap = max(max_below_cap, mc_below)
+                else:
+                    mc_below = 0
+            for row in reversed(trading_rows):
+                val = _row_close(row)
+                if val is not None and val * total_share < cap_threshold:
+                    cur_below_cap += 1
+                else:
+                    break
+            if max_below_cap >= cap_days:
                 violations.append({"rule": "12", "severity": "high", "year": current_year,
-                                   "description": f"连续{max_below_5b}日市值<5亿"})
-            elif max_below_5b > 0:
-                summary.append(f"- 市值<5亿天数: {max_below_5b}日（未达20日阈值，规则⑫通过）")
+                                   "description": f"连续{max_below_cap}日总市值<{cap_threshold/1e8:.0f}亿（已触发市值退市）"})
             else:
-                summary.append(f"- 市值>5亿，规则⑫通过")
+                violations.append({"rule": "12", "severity": "high", "year": current_year,
+                                   "description": f"最新总市值{market_cap/1e8:.2f}亿<{cap_threshold/1e8:.0f}亿（连续{cur_below_cap}日，可能触发市值退市）"})
         else:
-            summary.append(f"- 市值>5亿，规则⑫通过")
-    elif board != '主板':
-        summary.append(f"- 市值退市仅主板适用（{board}，规则⑫不适用）")
-    elif close is not None and total_share is not None:
-        summary.append(f"- 总市值: {close*total_share/1e8:.2f}亿元")
+            summary.append(f"- 总市值≥{cap_threshold/1e8:.0f}亿，规则⑫通过")
     else:
         summary.append(f"- 市值数据缺失，规则⑫无法核验")
 
@@ -283,7 +395,7 @@ SYSTEM_PROMPT = """你是一名中国证券市场合规分析专家。请严格�
 以下规则按触发频率从高到低排列，满足任意一条且证据确凿即为不合规（is_qualified = false），列出规则编号：
 
 [直接条款] ① 交易类：面值退市  
-  连续20个交易日（无需连贯）收盘价均＜1元人民币。
+  连续20个交易日（不含停牌日）收盘价均＜1元人民币（北交所连续60个交易日）。【系统预检的防御口径】只要最新收盘价＜1元即直接剔除（首次＜1元即进入「可能被终止上市」风险提示阶段）。
 
 [关联信号] ② 监管处罚/立案  
   公司本身或其董事、监事、高级管理人员、实际控制人因涉嫌与上市公司**财务报告、信息披露、证券交易**等相关的违法违规行为，被**证监会及其派出机构、交易所、纪委监委、公安机关等有权机关**采取正式立案调查，或**任何已公开的、指向上市公司自身**的行政监管措施、纪律处分，且相关程序尚未结案或整改完成。  
@@ -296,7 +408,7 @@ SYSTEM_PROMPT = """你是一名中国证券市场合规分析专家。请严格�
   分级信息须填入 violation_details。你必须主动搜索相关监管信息，注意公告或新闻中出现的"责令改正""监管警示""出具警示函""通报批评""公开谴责""留置""立案调查"等词汇，但不限于这些。只要是监管机构正式发出的、与财务或信披相关的负面的、公开的措施，即应判定为违反本规则。
 
 [直接条款] ③ 财务类：净利润负且营收低  
-  最近一会计年度净利润为负且营业收入低于3亿元（主板）/1亿元（科创、创业板）。
+  最近一会计年度经审计的利润总额、归属于上市公司股东的净利润、扣除非经常性损益后归属于上市公司股东的净利润三者孰低为负值，且扣除与主营业务无关、不具备商业实质的收入后的营业收入低于3亿元（主板）/1亿元（科创、创业板）/5000万元（北交所）。
 
 [结果指标] ④ ST/*ST 风险警示  
   已被交易所实施ST或*ST风险警示。
@@ -314,16 +426,16 @@ SYSTEM_PROMPT = """你是一名中国证券市场合规分析专家。请严格�
   存在关联方非经营性资金占用或违规对外担保，且未在规定期限内完成整改。
 
 [直接条款] ⑨ 财务类：分红不达标  
-  主板公司最近三个会计年度累计现金分红总额低于最近三个会计年度年均净利润的30%，且累计分红金额低于5000万元（科创、创业板、北交所不适用此条）。
+  最近一个会计年度净利润为正值且母公司报表年度末未分配利润为正值，同时最近三个会计年度累计现金分红总额低于最近三个会计年度年均净利润的30%，且累计现金分红金额低于5000万元（主板）/3000万元（科创板、创业板）；科创板、创业板最近三年累计研发投入占累计营业收入15%以上或累计研发投入3亿元以上可豁免；北交所暂不适用。该条实施其他风险警示(ST)，非直接退市。
 
 [直接条款] ⑩ 财务类：净资产为负  
   最近一会计年度经审计归属于母公司股东的净资产为负值。
 
 [直接条款] ⑪ 重大违法类：财务造假  
-  经证监会或其派出机构正式认定或公告的财务造假行为：一年虚增收入≥2亿元且占比≥30%，或连续两年虚增收入≥3亿元且占比≥20%等情形。
+  经证监会行政处罚决定或生效司法裁判认定年度报告存在虚假记载，且达到下列之一：营业收入、利润总额或净利润任一年度虚假记载金额≥2亿元，且超过该年度披露的相应科目金额绝对值的30%；或资产负债表中的资产、负债科目任一年度虚假记载金额合计≥2亿元，且超过该年度期末净资产绝对值的30%；或上述科目连续2年虚假记载金额合计≥3亿元，且超过该2年披露的相应科目合计金额的20%；或年度报告财务指标（营业收入、利润总额、净利润、资产或负债科目）连续3年存在虚假记载；或2020–2024年度营业收入/净利润/利润总额连续2年虚假记载金额合计≥5亿元且超过该2年合计金额的50%；以及欺诈发行、重大信息披露违法或涉及国家安全/公共安全/生态安全/生产安全/公众健康安全等重大违法强制退市情形。
 
 [直接条款] ⑫ 交易类：市值退市  
-  连续20个交易日（无需连贯）总市值均＜5亿元（仅主板适用）。
+  连续20个交易日（不含停牌日）总市值均＜5亿元（主板）；科创板、创业板为3亿元（20个交易日），北交所为3亿元（60个交易日）。【系统预检的防御口径】最新总市值低于对应板块阈值即直接剔除（「可能触发退市」）。
 
 【工作流程】  
 规则已按触发频率从高到低排列。你必须按①→⑫顺序逐一检查，一旦确认任一违规立即停止（输出当前违规结果，不检查后续规则）。所有判断基于提供的金融数据核验结果和公告标题进行，无需联网搜索。
@@ -342,15 +454,59 @@ SYSTEM_PROMPT = """你是一名中国证券市场合规分析专家。请严格�
 - 规则②中"董监高、实际控制人"指上市公司年报/公告中明确披露的人员。非上市公司的关联方高管（如控股股东董事长）其个人行为原则上不构成上市公司的规则②违规，除非该人员同时担任上市公司董监高。
 """
 
-# -------------------- URL动态维护（不变） --------------------
+# -------------------- URL动态维护 --------------------
+def _source_dates():
+    """公告源查询用的滚动日期窗口（配置里不要再写死年份，跨年即失效）。"""
+    today = datetime.date.today()
+    try:
+        lookback_days = int(config.get("source_lookback_days", 1825))
+    except (TypeError, ValueError):
+        lookback_days = 1825
+    if lookback_days <= 0:
+        lookback_days = 1825
+    return {
+        "sdate": (today - datetime.timedelta(days=lookback_days)).isoformat(),
+        "edate": today.isoformat(),
+    }
+
+
+def _format_source_url(template: str, code: str, ann_type: str) -> str:
+    return template.format(code=code, type=ann_type, **_source_dates())
+
+
+def _source_page_url(url: str, source_key: str, page: int):
+    """把公告 URL 的页码换成 page；不支持翻页的源返回 None。"""
+    if source_key == 'cninfo':
+        return re.sub(r'(pageNum=)\d+', lambda m: m.group(1) + str(page), url)
+    if source_key == 'eastmoney':
+        return re.sub(r'(page_index=)\d+', lambda m: m.group(1) + str(page), url)
+    return None
+
+
+def _source_total_pages(source_key: str, data: dict, page_size: int) -> int:
+    try:
+        if source_key == 'cninfo':
+            return max(1, int(data.get('totalpages') or 1))
+        if source_key == 'eastmoney':
+            dd = data.get('data') or {}
+            total = int(dd.get('total_hits') or 0)
+            ps = int(dd.get('page_size') or page_size or 50)
+            return max(1, (total + ps - 1) // ps) if total else 1
+    except (TypeError, ValueError):
+        pass
+    return 1
+
+
 def _check_url(url: str) -> bool:
     try:
         r = requests.get(url, headers=HEADERS, timeout=8)
-        return r.status_code == 200
+        # 状态 200 但内容为空（或只剩一个空页面）也算不可用；至少要有非空正文
+        return r.status_code == 200 and bool((r.text or '').strip())
     except:
         return False
 
-def _ai_search_url_qwen(model: str, source_name: str) -> Optional[str]:
+def _ai_search_url_qwen(model: str, source_name: str,
+                        timeout: int = URL_FIX_TIMEOUT) -> Optional[str]:
     prompt = (
         f"请帮我查找“{source_name}”当前可用的**上市公司公告查询网页入口**。\n"
         "要求：可在浏览器中直接打开的公开页面，能输入股票代码查询公告列表。\n"
@@ -363,7 +519,7 @@ def _ai_search_url_qwen(model: str, source_name: str) -> Optional[str]:
             temperature=0,
             response_format={"type": "json_object"},
             extra_body={"enable_search": True},
-            timeout=URL_FIX_TIMEOUT,
+            timeout=timeout,
         )
         content = resp.choices[0].message.content.strip()
         data = json.loads(content)
@@ -374,7 +530,8 @@ def _ai_search_url_qwen(model: str, source_name: str) -> Optional[str]:
     except:
         return None
 
-def _ai_search_url_zhipu(source_name: str) -> Optional[str]:
+def _ai_search_url_zhipu(source_name: str,
+                         timeout: int = URL_FIX_TIMEOUT) -> Optional[str]:
     prompt = (
         f"请帮我查找“{source_name}”当前可用的**上市公司公告查询网页入口**。\n"
         "要求：可在浏览器中直接打开的公开页面，能输入股票代码查询公告列表。\n"
@@ -388,7 +545,7 @@ def _ai_search_url_zhipu(source_name: str) -> Optional[str]:
             tools=[{"type": "web_search", "web_search": {"enable": True, "search_result": True}}],
             tool_choice="auto",
             response_format={"type": "json_object"},
-            timeout=URL_FIX_TIMEOUT,
+            timeout=timeout,
         )
         content = resp.choices[0].message.content.strip()
         data = json.loads(content)
@@ -399,16 +556,33 @@ def _ai_search_url_zhipu(source_name: str) -> Optional[str]:
     except:
         return None
 
-def _ai_search_url_fallback(source_name: str, debug: bool = False) -> Optional[str]:
+def _url_fix_timeout(deadline) -> Optional[int]:
+    """URL 修复单次尝试的超时：不越过 deadline，和 _call_with_fallback 同规则。"""
+    if deadline is None:
+        return URL_FIX_TIMEOUT
+    remaining = (deadline - datetime.datetime.now()).total_seconds()
+    if remaining <= 0:
+        return None
+    return max(1, min(URL_FIX_TIMEOUT, int(remaining)))
+
+
+def _ai_search_url_fallback(source_name: str, debug: bool = False,
+                            deadline=None) -> Optional[str]:
     for model in QWEN_MODEL_LIST:
+        timeout = _url_fix_timeout(deadline)
+        if timeout is None:
+            return None
         if debug:
             print(f"    -> 尝试 {model}...")
-        url = _ai_search_url_qwen(model, source_name)
+        url = _ai_search_url_qwen(model, source_name, timeout=timeout)
         if url:
             return url
     if debug:
         print("    -> 千问均失败，尝试智谱...")
-    return _ai_search_url_zhipu(source_name)
+    timeout = _url_fix_timeout(deadline)
+    if timeout is None:
+        return None
+    return _ai_search_url_zhipu(source_name, timeout=timeout)
 
 def maintain_sources(debug: bool = False, deadline=None):
     global config
@@ -421,7 +595,8 @@ def maintain_sources(debug: bool = False, deadline=None):
             test_code = "000001"
         else:
             test_code = "000001"
-        test_url = src["url"].format(code=test_code, type="SHA" if test_code.startswith("6") else "SZA")
+        test_url = _format_source_url(src["url"], test_code,
+                                      "SHA" if test_code.startswith("6") else "SZA")
         if _check_url(test_url):
             if debug:
                 print(f"  [健康] {src['name']} OK")
@@ -432,9 +607,10 @@ def maintain_sources(debug: bool = False, deadline=None):
                 continue
             if debug:
                 print(f"  [警告] {src['name']} 失效，AI搜索新URL...")
-            new_url = _ai_search_url_fallback(src["name"], debug)
+            new_url = _ai_search_url_fallback(src["name"], debug, deadline=deadline)
             if new_url:
-                test_new_url = new_url.format(code=test_code, type="SHA" if test_code.startswith("6") else "SZA")
+                test_new_url = _format_source_url(new_url, test_code,
+                                                  "SHA" if test_code.startswith("6") else "SZA")
                 if _check_url(test_new_url):
                     src["url"] = new_url
                     updated = True
@@ -456,13 +632,30 @@ def _fetch_from_url(code: str, source_key: str, source_config: dict, debug: bool
     code_short = code.split('.')[0]
     suffix = code.split('.')[1].lower() if '.' in code else ''
     ann_type = "SHA" if suffix in ('sh', 'sha', 'xshg') else "SZA"
-    url = source_config["url"].format(code=code_short, type=ann_type)
+    url = _format_source_url(source_config["url"], code_short, ann_type)
     headers = SSE_HEADERS if source_key == "sse" else HEADERS
     def _diag(msg):
         if log_file:
             log_file.write(msg + "\n")
         elif debug:
             print(msg)
+
+    def _items_from(data):
+        if not isinstance(data, dict):
+            return []
+        if source_key == "cninfo":
+            return data.get("announcements") or []
+        if source_key == "sse":
+            items = data.get("result") or []
+            if not items:
+                items = (data.get("pageHelp") or {}).get("data") or []
+            return items
+        if source_key == "eastmoney":
+            return (data.get("data") or {}).get("list") or []
+        if source_key == "szse":
+            return data.get("data") or []
+        return []
+
     for attempt in range(1 + MAX_RETRIES):
         try:
             resp = requests.get(url, headers=headers, timeout=10)
@@ -475,25 +668,44 @@ def _fetch_from_url(code: str, source_key: str, source_config: dict, debug: bool
                         if idx > 0:
                             raw_text = raw_text[idx+1:-1]
                     data = json.loads(raw_text)
-                    items = []
-                    if source_key == "cninfo":
-                        items = data.get("announcements", [])
-                    elif source_key == "sse":
-                        items = data.get("result", [])
-                        if not items:
-                            page_help = data.get("pageHelp", {})
-                            items = page_help.get("data", [])
-                    elif source_key == "eastmoney":
-                        ann_data = data.get("data", {})
-                        items = ann_data.get("list", [])
-                    elif source_key == "szse":
-                        items = data.get("data", [])
+                    items = _items_from(data)
                     if items:
+                        # 翻页：source_max_pages 默认 1；配成 3 可把 50 条/源扩到 150 条/源
+                        all_items = list(items)
+                        try:
+                            max_pages = int(config.get("source_max_pages", 1))
+                        except (TypeError, ValueError):
+                            max_pages = 1
+                        max_pages = max(1, min(max_pages, 5))
+                        if source_key in ("cninfo", "eastmoney") and max_pages > 1:
+                            total_pages = _source_total_pages(source_key, data, len(items))
+                            for pg in range(2, min(total_pages, max_pages) + 1):
+                                page_url = _source_page_url(url, source_key, pg)
+                                if not page_url:
+                                    break
+                                try:
+                                    rp = requests.get(page_url, headers=headers, timeout=10)
+                                    if rp.status_code != 200:
+                                        break
+                                    more = _items_from(json.loads(rp.text.strip()))
+                                    if not more:
+                                        break
+                                    all_items.extend(more)
+                                except Exception:
+                                    break
                         lines = [f"【{name}】"]
-                        for it in items:
+                        seen = set()
+                        for it in all_items:
                             title = it.get("title") or it.get("announcementTitle") or it.get("TITLE", "")
                             date = str(it.get("notice_date") or it.get("publishDate") or it.get("announcementDate") or it.get("SSEDATE", ""))[:10]
-                            lines.append(f"  {date} {title}")
+                            key = (date, title)
+                            if key in seen:
+                                continue
+                            seen.add(key)
+                            if source_key == "eastmoney" and it.get("art_code"):
+                                lines.append(f"  {date} {title} [art:{it.get('art_code')}]")
+                            else:
+                                lines.append(f"  {date} {title}")
                         return "\n".join(lines)
                     else:
                         keys = list(data.keys()) if isinstance(data, dict) else type(data).__name__
@@ -536,6 +748,39 @@ def _fetch_from_url(code: str, source_key: str, source_config: dict, debug: bool
             time.sleep(RETRY_BACKOFF * (attempt + 1))
     return ""
 
+_EM_CONTENT_URL = ("https://np-cnotice-stock.eastmoney.com/api/content/ann"
+                   "?art_code={art}&client_source=web&page_index=1")
+
+
+def _em_notice_content(art_code: str, timeout: int = 10) -> str:
+    """取东方财富公告正文（业绩预告里常把「可能被实施退市风险警示」写在正文）。"""
+    try:
+        r = requests.get(_EM_CONTENT_URL.format(art=art_code), headers=HEADERS, timeout=timeout)
+        if r.status_code != 200:
+            return ""
+        return str((r.json().get("data") or {}).get("notice_content") or "").strip()
+    except Exception:
+        return ""
+
+
+def _delist_mentions(text: str, limit: int = 3000) -> str:
+    """只摘出与退市/营收扣除有关的句子，不把整份业绩预告塞进 prompt。"""
+    if not text:
+        return ""
+    keys = ("退市风险警示", "终止上市", "扣除后营业收入",
+            "扣除与主营业务无关", "不具备商业实质")
+    hits = []
+    seen = set()
+    for seg in re.split(r"[\n。；;]", text):
+        s = seg.strip()
+        if not s or s in seen:
+            continue
+        if any(k in s for k in keys):
+            seen.add(s)
+            hits.append(s)
+    return "\n".join(hits)[:limit]
+
+
 def collect_external_info(code: str, debug: bool = False, log_file=None):
     code_short = code.split('.')[0]
     parts = []
@@ -555,10 +800,29 @@ def collect_external_info(code: str, debug: bool = False, log_file=None):
             lines = em.strip().split("\n")
             first = lines[1].strip()[:60] if len(lines) > 1 else "?"
             print(f"  [东方财富] OK: {len(lines) - 1} 条 | {first}")
+        # 业绩预告/业绩快报常把「可能被实施退市风险警示」写在正文里 → 取正文摘录补扫
+        body_hits = []
+        for line in em.split("\n"):
+            if "[art:" not in line or ("业绩预告" not in line and "业绩快报" not in line):
+                continue
+            m = re.search(r"\[art:([^\]]+)\]", line)
+            if not m:
+                continue
+            content = _em_notice_content(m.group(1))
+            snippet = _delist_mentions(content)
+            if snippet:
+                body_hits.append(
+                    f"【东方财富·公告正文摘录】{line.strip()[:100]}\n{snippet}")
+            if len(body_hits) >= 2:
+                break
+        if body_hits:
+            parts.append("\n".join(body_hits))
+            if debug:
+                print(f"  [东方财富] 业绩预告正文摘录 {len(body_hits)} 条")
     elif debug:
         print(f"  [东方财富] EMPTY")
     suffix = code.split('.')[1].lower() if '.' in code else ''
-    if suffix in ('sh', 'sha'):
+    if suffix in ('sh', 'sha', 'xshg'):
         sse = _fetch_from_url(code, "sse", config["sources"]["sse"], debug, log_file)
         if sse:
             parts.append(sse)
@@ -568,7 +832,7 @@ def collect_external_info(code: str, debug: bool = False, log_file=None):
                 print(f"  [上交所] OK: {len(lines) - 1} 条 | {first}")
         elif debug:
             print(f"  [上交所] EMPTY")
-    elif suffix in ('sz', 'szs', 'sze'):
+    elif suffix in ('sz', 'szs', 'sze', 'xshe'):
         szse = _fetch_from_url(code, "szse", config["sources"]["szse"], debug, log_file)
         if szse:
             parts.append(szse)
@@ -649,16 +913,29 @@ def _parse_response(content: str) -> Tuple[bool, str, List[str], List[dict]]:
                 pass
     if result is None:
         return True, "未找到有效JSON，按合规处理", [], []
+    if not isinstance(result, dict):
+        return True, "模型返回的JSON不是对象，按合规透传", [], []
     is_qualified = result.get("is_qualified", False)
+    # 模型有时把布尔值写成字符串（"false"）——直接当 truthy 会把违规放行
+    if isinstance(is_qualified, str) and is_qualified.strip().lower() in ("true", "false"):
+        is_qualified = is_qualified.strip().lower() == "true"
+    if not isinstance(is_qualified, bool):
+        return True, f"模型 is_qualified 类型异常({type(is_qualified).__name__})，按合规透传", [], []
     reason = result.get("reason", "")
-    violated = result.get("violated_rules", [])
+    if not isinstance(reason, str):
+        reason = str(reason)
+    violated = _normalize_rules(result.get("violated_rules", []))
     violation_details = result.get("violation_details", [])
     if not isinstance(violation_details, list):
         violation_details = []
+    violation_details = [vd for vd in violation_details if isinstance(vd, dict)]
+    for vd in violation_details:
+        if isinstance(vd.get("rule"), str):
+            vd["rule"] = vd["rule"].translate(_RULE_CIRCLED)
     if not is_qualified and len(violated) == 0:
         return True, reason + "（模型未提供具体规则，按合规处理）", [], []
-    if not is_qualified and len(violated) >= 5:
-        return True, f"模型输出异常（列出{len(violated)}条规则），按信息不足处理", [], []
+    # 旧逻辑：模型列出>=5条规则就判「信息不足→合规」。这会把真的多规则违规放行。
+    # 现在交给 _apply_tiered_filter 逐条做证据校验（无证据的规则会被剔除）。
     return is_qualified, reason, violated, violation_details
 
 # -------------------- 模型调用 --------------------
@@ -740,10 +1017,26 @@ def _call_zhipu(code: str, external_info: str, debug: bool = False,
         print(f"  [FAIL] 智谱调用失败 {time.perf_counter() - start:.1f}s: {e}")
         return None, None, None, []
 
-_RULE_CIRCLED = str.maketrans("①②③④⑤⑥⑦⑧⑨⑩⑪⑫", "123456789012")
+# 注意：str.maketrans 的第二个参数是「逐字符」映射，写成等长的 "123456789012"
+# 会把 ⑩⑪⑫ 错映射成 0/1/2（旧 bug）。这里显式把 ⑩→10、⑪→11、⑫→12。
+_CIRCLED_RULES = {
+    '①': '1', '②': '2', '③': '3', '④': '4', '⑤': '5', '⑥': '6',
+    '⑦': '7', '⑧': '8', '⑨': '9', '⑩': '10', '⑪': '11', '⑫': '12',
+}
+_RULE_CIRCLED = str.maketrans(_CIRCLED_RULES)
 
-def _normalize_rules(rules: List[str]) -> List[str]:
-    return [r.translate(_RULE_CIRCLED) for r in rules]
+def _normalize_rules(rules) -> List[str]:
+    """把模型可能返回的圈号规则编号统一成 '1'..'12'（也容忍 str / int 单个值）。"""
+    if isinstance(rules, (str, int)):
+        rules = [rules]
+    if not isinstance(rules, (list, tuple)):
+        return []
+    out = []
+    for r in rules:
+        s = str(r).strip()
+        if s:
+            out.append(s.translate(_RULE_CIRCLED))
+    return out
 
 # -------------------- 模型降级链健康状态（每次 filter_stocks 运行重置） --------------------
 MODEL_FAIL_THRESHOLD = 2  # 连续失败达到该次数后，本次运行跳过该模型
@@ -912,6 +1205,24 @@ def _local_scan_extended(flagged_lines: List[str], all_external_info: str) -> Li
         violations.append({
             "rule": "11", "severity": "high", "year": year,
             "description": "涉及财务造假"
+        })
+
+    # 退市风险提示公告（前瞻信号，不是已触发）：交易所要求公司披露的
+    # 「可能被实施退市风险警示」「可能被终止上市」。必须排除撤销/消除/不存在等否定式标题。
+    risk_negations = ("撤销", "申请撤销", "消除", "不存在", "不属于")
+    for line in full_text.split("\n"):
+        s = line.strip()
+        if not s:
+            continue
+        # 典型写法：「可能被实施退市风险警示」「可能被终止上市」「可能因股价低于面值被终止上市」
+        if not (("终止上市" in s or "退市风险警示" in s) and ("可能" in s or "风险提示" in s)):
+            continue
+        if any(n in s for n in risk_negations):
+            continue
+        violations.append({
+            "rule": "DW", "severity": "high",
+            "year": _extract_year_from_reason(s) or current_year,
+            "description": ("退市风险提示: " + s)[:80],
         })
 
     return violations

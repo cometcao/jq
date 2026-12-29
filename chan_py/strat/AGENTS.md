@@ -45,7 +45,7 @@ In scheduled mode, strategies fire at `trading_times` defined per strategy (defa
 - If `ZHIPU_API_KEY` env var is missing, the import is caught and filtering is silently skipped (no-op).
 - **Call-layer hardening (2026-09-15)**: client-level `LLM_CALL_TIMEOUT = 20s` with SDK retries disabled (`max_retries=0`); the qwen chain is sticky (last-good model first, Layer 4 reuses the Layer-3 model via `model_hint`) and keeps run-internal health state (2 consecutive failures → skipped for the rest of the run); `filter_stocks(deadline=..., stats=...)` stops at the deadline and returns partial results (processed verdicts + unprocessed pass-through) instead of falling back to a fully unfiltered list.
 - **12-rule system** (国九条 framework, ordered by trigger frequency):
-  1. ① 面值退市（＜1元连续20日）
+  1. ① 面值退市（2026-12-29 起「可能触发」：最新收盘价＜1元即剔除；连续20日/北交所60日为已触发）
   2. ② 监管处罚/立案（原Rule6，关联信号）
   3. ③ 净利润负+营收低
   4. ④ ST/*ST（结果指标）
@@ -56,7 +56,7 @@ In scheduled mode, strategies fire at `trading_times` defined per strategy (defa
   9. ⑨ 分红不达标
   10. ⑩ 净资产为负
   11. ⑪ 重大财务造假
-  12. ⑫ 市值退市（新增，＜5亿）
+  12. ⑫ 市值退市（2026-12-29 起：主板5亿/科创创业北交3亿，最新总市值低于阈值即按可能触发剔除）
 
 ### Architecture: 4-Layer Deterministic Pipeline (2026-05-13)
 
@@ -72,10 +72,10 @@ Layer 1: 标题关键词扫描 (纯代码，0 API调用)
   命中 → 直接剔除，跳过后续所有层
 
 Layer 2: 金融数据核验 (baostock, 确定性的)
-  ① 面值退市    → 日K线收盘价连续<1元20日
-  ③ 净利润负+营收低 → query_profit_data: netProfit<0 AND MBRevenue<阈值(主板3亿/科创创业板1亿)
+  ① 面值退市    → 最新收盘<1元（可能触发）；连续<1元20日（北交所60日）为已触发
+  ③ 净利润负+营收低 → query_profit_data: netProfit<0 AND MBRevenue<阈值(主板3亿/科创创业板1亿/北交所5000万)
   ④ ST/*ST     → 日K线 isST 字段
-  ⑫ 市值退市    → close×totalShare<5亿连续20日(仅主板适用)
+  ⑫ 市值退市    → 最新总市值<板块阈值（主板5亿/其余3亿）；连续20日（北交60日）为已触发
   数据源: baostock (query_history_k_data_plus, query_profit_data)
   命中 → 直接剔除，跳过后续层
 
@@ -313,3 +313,63 @@ ptrade/ptrade_rebalance_executor.py   云端策略（粘进 PTrade 编辑器的�
 **待办**：向国金确认定时上传是否开放/次数上限、是否支持**按文件夹同步**到研究目录下的同名子目录、
 `get_research_path()` 读写、实盘是否有 `run_daily`/`order`；确认本机 `trading_times`（出文件截止）严格早于
 客户端上传、上传严格早于云端下单时刻。
+
+## 2026-12-29 交易类退市「可能触发」预检（AI filter Layer 2）
+
+**起因**：`<1 元` 但连续不足 20 日的票（如福星股份 000926，12-25 收盘 0.50 元、连续 7 日）在旧口径下
+规则①仍写「通过」→ 过选。交易所规则本来就分两档：首次收盘 <1 元 / 连续 10 个交易日 <1 元 → 须披露
+「可能被终止上市」风险提示；连续 20 日（北交所 60 日）才终止上市。
+
+**现行实现（`shared/ai_fundamental_filter.py::_check_financial_rules`）**：
+- ① 面值：**最新收盘价 <1.00 元即剔除**（命中描述 `最新收盘价0.45元<1元（连续8日，可能触发面值退市）`）；
+  连续 20 日（北交所 60 日）为 `已触发面值退市`。阈值常量 `DELISTING_FACE_VALUE_PRICE`。
+- ⑫ 市值：**最新总市值 < 板块阈值即剔除**（主板 5 亿；科创板/创业板/北交所 3 亿）。连续 20 日（北交 60 日）
+  为 `已触发市值退市`。阈值 `DELISTING_MARKET_CAP` / `DELISTING_DAYS`（分板块）。
+- 连续天数只数 `tradestatus != '0'` 的交易日（baostock 停牌日也返回一行、close 沿用前值，旧代码把停牌日
+  算进去了：金科股份 24→20、*ST瑞茂 33→20、*ST东珠 17→7）。
+- `_get_board` 新增 北交所（43/83/87/88/92 开头）；`_bs_code` 支持 `.BJ`→`bj.`；北交所营收阈值 5000 万（此前按主板 3 亿）。
+- `SYSTEM_PROMPT` ①⑫ 同步写上了「系统预检的防御口径」（Layer 3 只判 ⑥⑧⑨⑩，不影响主流程）。
+- 测试：`test/test_ai_filter_delisting.py`（mock baostock；含停牌日剔除、分板块市值、边界 1.00 等断言）全过；
+  12-28 收盘实测 6 只非 ST 的 <1 元票（600567/002146/600606/000926/002269/002607）全部被规则①命中。
+- **未做（待定）**：数据缺失仍不自动剔除（Layer 2 找不到数据只写「无法核验」→ 仍 fail-open）；
+  规则③仍只看 `netProfit` + `MBRevenue`（未用 利润总额/扣非 孰低）；规则⑨分红门槛仍是旧写法。
+
+### 2026-12-29 二轮 review 修复（同日）
+
+- **新增交易类退市·成交量**：`DELISTING_VOLUME_LIMITS`（主板 500 万 / 科创创业 200 万 / 北交 100 万股）——
+  连续 120 个交易日（tradestatus != 0）累计成交量 < 阈值 → 命中规则①；日线窗口 120→260 个自然日。
+- **年报窗口回退**：`_query_annual_profit()` 从 current_year-1 向前找最近一期「已披露」年报（1 月年报没出时
+  不再把规则③/⑫ 整段判成缺失）；`_query_latest_total_share()` 用最新季报 totalShare 覆盖年报值。
+- **`_RULE_CIRCLED` 修 bug**：旧 `str.maketrans(..., "123456789012")` 会把 ⑩⑪⑫ 逐字符映射成 0/1/2；
+  现在 ⑩→10、⑪→11、⑫→12。`_normalize_rules()` 也容忍 str/int 单个值。
+- **LLM 输出类型校验**（`_parse_response`）：`is_qualified` 只认 bool（字符串 "false" 会被转 False，
+  其它非法类型→按合规透传）；`violated_rules` 规整成 list[str]；**删掉「列出≥5条规则→判合规」的旧短路**。
+- **公告源滚动日期**：`ai_filter_config.json` 改用 `{sdate}/{edate}` 占位符 + `_format_source_url()`
+  按 `source_lookback_days`（默认 1825 天）动态生成；修掉 2026-12-31 到期、2025-01-01 截断 5 年回看的坑。
+- **公告抓取方言**：`collect_external_info()` 的交易所分支补上 `xshg` / `xshe`（以前永远走 else 两所都抓）。
+- **URL 修复链 deadline**：`_ai_search_url_qwen/_zhipu` 收 timeout 参数；`_ai_search_url_fallback(deadline=...)`
+  每次尝试前按剩余时间收敛（`_url_fix_timeout`），不再一次修复最多烧 160s 越过 deadline。
+- **北交所前缀收窄**：`_BSE_PREFIXES=('43','83','87','88','92')`，不再把 400/420 老三板当北交所。
+- **SYSTEM_PROMPT ⑪** 按 2026 上交所规则重写（加利润总额/净利润/期末净资产/3 年/5 亿 50% 等口径；
+  旧文只写了「虚增收入」）。
+- 测试：`test/test_ai_filter_delisting.py` 增至 30+ 断言（圈号映射、JSON 类型、"false" 字符串、≥5 条规则、
+  滚动日期、XSHG/XSHE 分支、年报回退、最新股本覆盖、120 日成交量）。
+- **仍未做**：归母净资产/扣非/利润总额/股东人数需另接数据源（baostock 没有）；A+B 股/存托凭证特殊规则；
+  `deadline` 未处理仍透传、数据缺失仍 fail-open（属交易语义，未擅改）。
+
+### 2026-12-29 三轮 review 修复
+
+- **Layer1 加「退市风险提示公告」扫描**：在 `_local_scan_extended` 扫 `可能`+`终止上市` / `可能`+`退市风险警示`
+  （含「可能因股价低于面值被终止上市」这种写法），命中 `rule="DW"`；排除 `撤销/申请撤销/消除/不存在/不属于`。
+  这是前瞻信号，与 `isST`（结果）区分。
+- **业绩预告正文补扫**：东方财富列表行尾带 `[art:...]`；对 `业绩预告`/`业绩快报` 标题取东方财富
+  `np-cnotice-stock.../api/content/ann?art_code=` 的 `notice_content`，只摘与退市/营收扣除相关的句子
+  追加到 external_info（每票最多 2 条、每条摘录上限 3000 字），Layer1 的 DW 扫描即可看到正文里的
+  「可能被实施退市风险警示」。`_delist_mentions()` 做摘录。
+- **公告源翻页**：新增 `_source_page_url` / `_source_total_pages`，`source_max_pages` 配置（=3）把
+  cninfo / eastmoney 各从 50 条扩到 150 条；SSE 不翻页。覆盖提高但每票请求变多（实测 000926 collect
+  ~2.5s→~3.5s），觉得慢把 `source_max_pages` 调回 1。
+- **`_check_url`**：不只 status 200，还要求响应正文非空（空包视为不健康）。
+- **`_query_latest_total_share`**：按日期跳过尚未结束的季度（1 月不再空查 3 次未来季度）。
+- **SYSTEM_PROMPT ③** 改为官方口径（利润总额/归母净利润/归母扣非 孰低 + 扣除后营业收入）。
+- 测试再扩展（DW 正反例、福星式标题、正文摘录、翻页 URL、业绩预告正文→外部信息→Layer1 DW）。
