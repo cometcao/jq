@@ -1,0 +1,100 @@
+{
+  "as_of": "2026-12-29",
+  "frozen_after": "2026-12-29T23:44:09",
+  "note": "数值金标；每条含 derivation。由 scripts/make_golden.py 在定稿后生成。",
+  "values": {
+    "MKT_M2_YOY": {
+      "value": 7.1,
+      "period": "2026-11-01",
+      "derivation": "央行金融统计数据报告"
+    },
+    "MKT_M1_YOY": {
+      "value": 4.2,
+      "period": "2026-11-01",
+      "derivation": "同上"
+    },
+    "MKT_RMB_LOAN_YOY": {
+      "value": 4.63,
+      "period": "2026-11-01",
+      "derivation": "央行·贷款余额同比"
+    },
+    "MKT_DR007": {
+      "value": 1.36,
+      "period": "2026-12-29",
+      "derivation": "中国货币网 DR007（B）"
+    },
+    "MKT_CGB10Y": {
+      "value": 1.5313,
+      "period": "2026-12-29",
+      "derivation": "中债官方曲线 10Y（B）"
+    },
+    "MKT_MARGIN_BAL": {
+      "value": 21599.88,
+      "period": "2026-12-28",
+      "derivation": "交易所两融汇总"
+    },
+    "MKT_MARGIN_BAL_SZ": {
+      "value": 10184.9,
+      "period": "2026-12-28",
+      "derivation": "深交所 ShowReport（B）"
+    },
+    "MKT_MARGIN_COLLATERAL": {
+      "value": 6.33,
+      "period": "2026-12-28",
+      "derivation": "两融担保物总价值"
+    },
+    "MKT_MMF_SCALE": {
+      "value": 15.82,
+      "period": "2026-09-01",
+      "derivation": "中基协月报（B）"
+    },
+    "MKT_BREADTH": {
+      "value": 63.5,
+      "period": "2026-12-29",
+      "derivation": "乐咕涨跌家数"
+    },
+    "MKT_TURNOVER": {
+      "value": 11662.69,
+      "period": "2026-12-29",
+      "derivation": "沪深交易所官方"
+    },
+    "SECTOR_AMT_CONC": {
+      "value": 31.4,
+      "period": "2026-12-29",
+      "derivation": "同花顺 Top5 板块成交占比"
+    },
+    "INST_LHB_NET": {
+      "value": 5.66,
+      "period": "2026-12-29",
+      "derivation": "东财龙虎榜机构统计"
+    },
+    "INST_INSIDER_NET": {
+      "value": -276.0,
+      "period": "2026-12-29",
+      "derivation": "巨潮公告条数差（30d 窗口）"
+    }
+  },
+  "derived": {
+    "剪刀差 M2−M1": {
+      "op": "diff",
+      "lhs": 7.1,
+      "rhs": 4.2,
+      "value": 2.9,
+      "tol": 0.02
+    },
+    "M2−贷款同比": {
+      "op": "diff",
+      "lhs": 7.1,
+      "rhs": 4.63,
+      "value": 2.47,
+      "tol": 0.02
+    },
+    "融资÷担保物": {
+      "op": "ratio",
+      "lhs": 21599.88,
+      "rhs": 63300.0,
+      "value": 34.12,
+      "tol": 0.4
+    }
+  }
+}

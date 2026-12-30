@@ -490,6 +490,59 @@ def p_breadth(df):
             {"data_period": norm_period(stat_date or dt.date.today())})
 
 
+LEGU_ACTIVITY_URL = "https://legulegu.com/stockdata/market-activity"
+
+
+def parse_legu_activity(html):
+    """从乐咕市场活跃度页面里取 counts（纯函数，供单测）。
+
+    返回 dict：total / up / down / flat / halt。
+    """
+    m = re.search(r'<script[^>]*id=["\']marketActivityChartData["\'][^>]*>(.*?)</script>',
+                  html or "", re.S)
+    if not m:
+        raise ValueError("未找到 marketActivityChartData")
+    d = json.loads(m.group(1))
+    out = {"total": float(d.get("total") or 0),
+           "up": float(d.get("totalUp") or 0),
+           "down": float(d.get("totalDown") or 0),
+           "flat": float(d.get("priceStop") or 0),
+           "halt": float(d.get("pricePaused") or 0)}
+    if out["up"] + out["down"] + out["flat"] <= 0:
+        raise ValueError(f"广度计数异常：{out}")
+    return out
+
+
+def p_breadth_legu(_df=None):
+    """乐咕市场活跃度（直抓页面里的 JSON）。
+
+    2026-12-29：乐咕把市场活跃度页改成 JS 渲染，不再有 <table> → akshare 的
+    stock_market_activity_legu 抛 ValueError: No tables found（已连败两次）。
+    数据现在嵌在 <script type="application/json" id="marketActivityChartData">：
+    total / totalUp / totalDown / priceStop(平盘) / pricePaused(停牌) / 涨跌停等。
+    口径保持与原序列可比：分母 = 上涨 + 下跌 + 平盘（剔除停牌）——页面新文案把
+    「上涨占比」改成了含停牌的分母，这里仍按老口径自己算，避免序列中途换定义。
+    """
+    import requests
+    r = requests.get(LEGU_ACTIVITY_URL, timeout=30,
+                     headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                                            "AppleWebKit/537.36 (KHTML, like Gecko) "
+                                            "Chrome/120 Safari/537.36"})
+    if r.status_code == 429:
+        raise ValueError("乐咕限流 429（访问过于频繁，稍后重试）")
+    r.encoding = r.apparent_encoding or "utf-8"
+    try:
+        d = parse_legu_activity(r.text)
+    except ValueError as e:
+        raise ValueError(f"{e}（HTTP {r.status_code}，页面 {len(r.text)} 字节）")
+    up, down, flat, halt = d["up"], d["down"], d["flat"], d["halt"]
+    total = up + down + flat
+    return ({"指标": "上涨家数占比",
+             "值": f"{up / total * 100:.1f}%",
+             "对比": f"上涨 {int(up)} / 下跌 {int(down)} / 平盘 {int(flat)}（停牌 {int(halt)} 剔除）"},
+            {"data_period": _trade_day_of()})
+
+
 def p_sector_conc(df):
     """板块间成交额集中度：Top5 占全部行业板块成交额的比重（须声明 Top-N）。"""
     col = find_col(df, "总成交额")
@@ -1154,7 +1207,7 @@ SPECS = [
          official_source="东方财富·大宗交易每日明细（原始披露为交易所）", official_url="https://data.eastmoney.com/dzjy/mrmx.html",
          proves="大宗成交相对收盘价的折溢价", does_not_prove="不说明接盘方性质"),
     dict(id="MKT_BREADTH", channel="C6", subject="公共池", freq="日", value_kind="count", layer="市场", tier_default="C",
-         providers=[("akshare/legu", ["stock_market_activity_legu"], p_breadth)],
+         providers=[("direct/legulegu", ["marketActivityChartData"], p_breadth_legu), ("akshare/legu", ["stock_market_activity_legu"], p_breadth)],
          official_source="乐咕乐股·市场活跃度（交易所涨跌家数口径）", official_url="https://legulegu.com/stockdata/market-activity",
          proves="当日上涨家数占全部有交易家数的比例", does_not_prove="不说明上涨幅度与结构"),
     dict(id="SECTOR_AMT_CONC", channel="C6", subject="公共池", freq="日", value_kind="ratio", layer="板块", tier_default="C",
@@ -1329,7 +1382,7 @@ def fetch_one(spec, args, as_of):
 
     errors = []
     for source, aliases, parser in spec["providers"]:
-        if source in ("calc", "direct/kraneshares"):                      # 纯计算指标：不发请求，直接算
+        if source in ("calc", "direct/kraneshares", "direct/legulegu"):                      # 纯计算指标：不发请求，直接算
             try:
                 cur, meta = parser(None)
                 rec = {"indicator_id": spec["id"], "source": source, "function": None,

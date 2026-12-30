@@ -1443,6 +1443,39 @@ def unit_catchup_respects_skips():
     ck("catchup --dry-run exit 0", r.returncode == 0, (r.stdout or r.stderr or "").strip()[-70:])
 
 
+def unit_breadth_legu_json_parser():
+    """乐咕改版：市场活跃度不再有 <table>，数据在页面内嵌 JSON（2026-12-29）。
+
+    akshare stock_market_activity_legu → ValueError: No tables found（连败两次）。
+    """
+    import fetch as F, json as _j
+    html = ('<script type="application/json" id="marketActivityChartData">'
+            '{"total":5225,"totalUp":3312,"totalDown":1765,"priceStop":139,'
+            '"pricePaused":9,"limitUp":69}</script>')
+    d = F.parse_legu_activity(html)
+    ck("内嵌 JSON 解析: 上涨/下跌/平盘/停牌", (d["up"], d["down"], d["flat"], d["halt"]) == (3312, 1765, 139, 9), str(d))
+    # 旧口径：分母 = 上涨+下跌+平盘（剔除停牌）
+    pct = d["up"] / (d["up"] + d["down"] + d["flat"]) * 100
+    ck("广度口径=剔除停牌 63.5%", abs(pct - 63.48) < 0.05, f"{pct:.2f}")
+    ck("页面 total 口径含停牌（自洽）", d["up"] + d["down"] + d["flat"] + d["halt"] == d["total"])
+    spec = F.SPEC_MAP.get("MKT_BREADTH") or {}
+    ck("MKT_BREADTH 改用直抓页面 JSON",
+       any(p[0] == "direct/legulegu" for p in spec.get("providers") or []),
+       str([p[0] for p in spec.get("providers") or []]))
+    ck("akshare 旧源仍留作后备",
+       any(p[0] == "akshare/legu" for p in spec.get("providers") or []))
+    fp = os.path.join(ROOT, "data", "facts", "2026-12-29", "MKT_BREADTH.json")
+    ok29 = os.path.exists(fp)
+    val = None
+    if ok29:
+        val = _j.load(io.open(fp, encoding="utf-8")).get("base_value")
+    ck("12-29 广度 fact 已写入（63.5）", ok29 and val and abs(val - 63.5) < 0.06, str(val))
+    ck("12-29 广度跳过已撤", "MKT_BREADTH" not in [
+        _j.loads(l).get("indicator_id")
+        for l in io.open(os.path.join(ROOT, "data", "skips", "2026-12-29.jsonl"), encoding="utf-8")
+        if l.strip()])
+
+
 def unit_no_bare_interpreter():
     """子进程启动必须带 -B（防止 __pycache__ 踩坏交付前自检，V2.162.0）。
 
@@ -1478,7 +1511,7 @@ def main():
                unit_network_fallback, unit_time_edges, unit_event_rules,
                unit_layout_fill, unit_shape_fingerprint, unit_cli_variants, unit_event_ring_attribution, unit_event_ring_text_mode, unit_equal_branch_hidden, unit_branch_ring_effect, unit_readings_cover_six_rings, unit_market_card_format_frozen, unit_unlock_threshold, unit_unlock_card_folded, unit_event_tips_nonempty, unit_cumulative_spark_growth, unit_growth_series_math, unit_detect_visual_auto, unit_fresh_block, unit_basis_freq_label, unit_lowfreq_available_note, unit_sector_c3_fallback, unit_sector_asof_from_panel, unit_sector_events_present, unit_insider_counts_visible, unit_write_series_inputs, unit_period_guard, unit_history_periods_strict, unit_catchup_and_daily, unit_facts_value_and_overwrite, unit_crosslayer_truth, unit_scenario_prev_numeric, unit_scenario_no_pv_skipped, unit_affected_line_nonempty, unit_sector_coverage_and_revisions, unit_event_past_and_c5_coverage, unit_spark_thinned, unit_cumulative_reading, unit_no_bare_interpreter,
                unit_evidence_tag_brackets, unit_sector_events_single_title, unit_golden_frozen_after,
-               unit_freq_label_by_dates, unit_ambiguity_quote_exempt, unit_revision_sync_and_stale_daily, unit_cache_not_ahead_of_facts, unit_collateral_units_skipday_carry, unit_catchup_respects_skips):
+               unit_freq_label_by_dates, unit_ambiguity_quote_exempt, unit_revision_sync_and_stale_daily, unit_cache_not_ahead_of_facts, unit_collateral_units_skipday_carry, unit_catchup_respects_skips, unit_breadth_legu_json_parser):
         try:
             fn()
         except Exception as e:

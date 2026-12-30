@@ -56,6 +56,46 @@ selftest 17 → **18 项**；回归 93 → **106 条**（新增 T38 系列 13 �
 4. **板块层 C6 广度改用申万口径**，与 C6 涨跌、C2 份额同源同日。
 5. 修一处 f-string 里的字典属性访问错误（`r.breadth` → `r['breadth']`）。
 
+## V2.171.0（2026-12-29）· 乐咕市场活跃度改版（No tables found）→ 直抓页面内嵌 JSON
+
+用户 BUG：MKT_BREADTH 连续两次取数失败（12-28 / 12-29 均登记「取数失败」），
+广度停在 12-25（13.6%），落后 as-of 2 个交易日。
+
+### 根因
+
+乐咕把 `https://legulegu.com/stockdata/market-activity` 改成 JS 渲染：
+页面已无 `<table>`（25657 字节、0 个 table），akshare 的
+`stock_market_activity_legu` 直接 `pd.read_html(...)[0]` → **ValueError: No tables found**。
+数据改嵌在 `<script type="application/json" id="marketActivityChartData">`：
+`total/totalUp/totalDown/priceStop(平盘)/pricePaused(停牌)/limitUp…`。
+
+另外页面新文案把「上涨占比」改成 **分母含停牌** 的口径；为保持序列可比，我们仍按原口径
+自己算：分母 = 上涨 + 下跌 + 平盘（剔除停牌）。12-29 实测：上涨 3312 / 下跌 1765 /
+平盘 139 / 停牌 9 → **63.5%**（若按新页面口径含停牌会是 63.4%，差 0.1pp，口径已注明）。
+
+### 改法
+
+- 新增 `parse_legu_activity(html)` 纯函数（可单测）+ `p_breadth_legu()` 直抓页面 JSON；
+- 注册为 MKT_BREADTH 的首选 provider：`direct/legulegu`，并把它加入 `direct/*` 的
+  直算分支；旧的 `akshare/legu` 保留为后备；
+- 对 429（限流）给出明确报错“乐咕限流 429”而不是让人以为是解析坏了；
+- 数据期取 `_trade_day_of()`（页面已无「统计日期」字段）。
+
+### 验证
+
+| 检查 | 结果 |
+|---|---|
+| 新解析：12-29 上涨 3312 / 下跌 1765 / 平盘 139 / 停牌 9 | 63.5% |
+| 12-29 MKT_BREADTH fact 写入、skip 撤销 | ✓ |
+| 12-29 金标重建（MKT_BREADTH 13.6 → 63.5） | ✓ |
+| 深度巡检 | **0 错误 / 0 警告** |
+| 自检 / 单元 / 回归 | **18/18 · 288/288 · 106/106** |
+
+### 新增单元测试
+
+`unit_breadth_legu_json_parser`：内嵌 JSON 解析、旧口径（剔除停牌）63.48%、
+页面 total 含停牌自洽、provider 注册、12-29 fact=63.5 与 skip 撤销。
+
 ## V2.170.0（2026-12-29）· catchup 复核不认 skips + 12-28 两融补齐
 
 用户 BUG：`catchup.py --days 14` 把已登记跳过的 4 个两融指标仍报「仍缺 1 天：2026-12-28」，
