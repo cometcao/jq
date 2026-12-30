@@ -67,15 +67,26 @@ for _cand in (os.path.join(_HERE, "shared"),
     if os.path.isdir(_cand) and _cand not in sys.path:
         sys.path.insert(0, _cand)
 
+# The import failures below MUST NOT be silent. 2026-12-30: ai_fundamental_filter raises
+# ValueError at import time when the API keys are missing (or JSONDecodeError, a ValueError
+# subclass, when ai_filter_config.json is malformed). Those were swallowed here, the local
+# `_ai_filter_stocks` identity stub was used instead and low_valuation traded an UNFILTERED
+# list with a completely clean-looking log. Keep the reason and report it loudly.
+_EMAIL_IMPORT_ERROR = None
 try:
     from check_email_for_signal import check_email_and_save_attachment
-except (ImportError, ValueError):
+except Exception as _e:
+    _EMAIL_IMPORT_ERROR = "%s: %s" % (type(_e).__name__, _e)
+
     def check_email_and_save_attachment(config):
         pass
 
+_AI_IMPORT_ERROR = None
 try:
     from ai_fundamental_filter import filter_stocks as _ai_filter_stocks
-except (ImportError, ValueError):
+except Exception as _e:
+    _AI_IMPORT_ERROR = "%s: %s" % (type(_e).__name__, _e)
+
     def _ai_filter_stocks(codes, **kwargs):
         return codes
 
@@ -199,6 +210,10 @@ def load_config(context, config_file=None):
 
     # strategy validation (capital_ratio sum, trading_times format)
     strategies = new_cfg['strategies']
+    act = new_cfg.get('ai_filter_unavailable_action', 'skip')
+    if act not in ('skip', 'pass'):
+        raise ValueError("ai_filter_unavailable_action must be 'skip' (default: refuse to "
+                         "generate) or 'pass' (trade unfiltered)")
     for s in strategies:
         if not isinstance(s.get('enabled', True), bool):
             raise ValueError(f"enabled of strategy '{s['name']}' must be true/false")
@@ -539,6 +554,25 @@ def _generate_pair(context, strat, trading_time_str, force=False):
                               datetime.datetime.now(),
                               context.get('upload_path'), context.get('upload_name_tpl'))
         return
+    # If the AI module failed to import, refuse by default instead of silently skipping the
+    # compliance filter (2026-12-30). Override with ai_filter_unavailable_action in the config.
+    if _AI_IMPORT_ERROR:
+        action = (context.get('config') or {}).get("ai_filter_unavailable_action", "skip")
+        if action == "pass":
+            logging.error(f"[{strat['name']}] AI filter UNAVAILABLE ({_AI_IMPORT_ERROR}) -> "
+                          f"ai_filter_unavailable_action=pass -> writing the list UNFILTERED "
+                          f"({len(codes)} codes)")
+            _write_rebalance_file(strat, codes, context['exchange_path'],
+                                  datetime.datetime.now(),
+                                  context.get('upload_path'), context.get('upload_name_tpl'))
+            return
+        logging.error(f"[{strat['name']}] AI filter UNAVAILABLE ({_AI_IMPORT_ERROR}) -> "
+                      f"REFUSING to generate this round, NO file written (PTrade keeps the "
+                      f"previous target and will not trade a non-today file). Fix it "
+                      f"(run: python ptrade_target.py --check-ai), or set \"ai_filter\": false "
+                      f"for this strategy, or \"ai_filter_unavailable_action\": \"pass\" in "
+                      f"ptrade_config.json to trade unfiltered anyway.")
+        return
     # AI budget: min(10 min, time remaining to trading_time); --now has no trading_time constraint
     if force or trading_time_str is None:
         budget = AI_FILTER_MAX_SECONDS
@@ -549,10 +583,20 @@ def _generate_pair(context, strat, trading_time_str, force=False):
             budget = 0
         else:
             budget = min(AI_FILTER_MAX_SECONDS, (deadline - start).total_seconds())
+    t_ai = time.time()
     status, filtered = _ai_filter_with_budget(strat, codes, budget)
     if status == "error":
         return  # skip this round, no file generated
     final_codes = filtered if status == "ok" else codes  # timeout -> unfiltered list
+    took = time.time() - t_ai
+    if status == "ok":
+        # an explicit success line: without it a working run and the identity stub used to
+        # look exactly the same in the log (2026-12-30)
+        logging.info(f"[{strat['name']}] AI filter done in {took:.1f}s: {len(codes)} -> "
+                     f"{len(final_codes)} codes (removed {len(codes) - len(final_codes)})")
+    else:
+        logging.warning(f"[{strat['name']}] AI filter did not finish (status={status}, "
+                        f"{took:.1f}s) -> using the UNFILTERED list ({len(codes)} codes)")
     _write_rebalance_file(strat, final_codes, context['exchange_path'],
                           datetime.datetime.now(),
                           context.get('upload_path'), context.get('upload_name_tpl'))
@@ -640,13 +684,32 @@ def run_pipeline_test(context, strategy_name, list_file=None, do_email_check=Tru
     return 0
 
 
+def ai_filter_status():
+    """Check whether the AI compliance filter is really importable. -> (ok, message)
+
+    One line for the log and for `--check-ai`; the reason matters because a silent stub used
+    to look exactly like a successful 0-removal run (2026-12-30).
+    """
+    if _AI_IMPORT_ERROR:
+        return False, _AI_IMPORT_ERROR
+    mod = getattr(_ai_filter_stocks, "__module__", "")
+    if not mod:
+        return False, "ai_fundamental_filter imported but is a stub"
+    return True, "ai_fundamental_filter OK (module=%s)" % mod
+
+
 def main_loop(run_now=False, config_file=None, run_email=False, pipeline_test=None,
-              pipeline_list=None):
-    if not run_email:
+              pipeline_list=None, check_ai=False):
+    if not run_email and not check_ai:
         check_single_instance()
     logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s',
                         handlers=[logging.StreamHandler()])
     logging.info("ptrade target-list process starting")
+
+    if check_ai:
+        ok, msg = ai_filter_status()
+        print(("AI FILTER OK: " if ok else "AI FILTER UNAVAILABLE: ") + msg)
+        return 0 if ok else 2
 
     context = {}
     try:
@@ -654,6 +717,21 @@ def main_loop(run_now=False, config_file=None, run_email=False, pipeline_test=No
     except Exception as e:
         logging.error(f"failed to load config: {e}")
         sys.exit(1)
+
+    if _EMAIL_IMPORT_ERROR:
+        logging.error(f"[email] check_email_for_signal NOT available ({_EMAIL_IMPORT_ERROR}) "
+                      f"-> email checks are a NO-OP (no attachments will be saved)")
+    _ok_ai, _msg_ai = ai_filter_status()
+    if not _ok_ai:
+        logging.error("=" * 62)
+        logging.error(f"[ai] 12-rule AI compliance filter NOT available: {_msg_ai}")
+        logging.error("[ai] every strategy with ai_filter=true will REFUSE to generate a list "
+                      "(ai_filter_unavailable_action=skip, the default) unless ptrade_config.json "
+                      "sets \"ai_filter_unavailable_action\": \"pass\"")
+        logging.error("[ai] run `python ptrade_target.py --check-ai` for the exact reason")
+        logging.error("=" * 62)
+    else:
+        logging.info(f"[ai] {_msg_ai}")
 
     context['schedule'] = _build_schedule(context['strategy_configs'])
     wake_times = sorted(context['schedule'].keys())
@@ -748,6 +826,7 @@ def main_loop(run_now=False, config_file=None, run_email=False, pipeline_test=No
 if __name__ == "__main__":
     run_now = "--now" in sys.argv
     run_email = "--email" in sys.argv
+    check_ai = "--check-ai" in sys.argv
     cfg_file = None
     pipeline_name = None
     pipeline_list = None
@@ -758,4 +837,5 @@ if __name__ == "__main__":
             pipeline_name = sys.argv[i + 1]
         if arg == "--list-file" and i + 1 < len(sys.argv):
             pipeline_list = sys.argv[i + 1]
-    main_loop(run_now, cfg_file, run_email, pipeline_name, pipeline_list)
+    rc = main_loop(run_now, cfg_file, run_email, pipeline_name, pipeline_list, check_ai)
+    sys.exit(rc or 0)

@@ -417,6 +417,17 @@ freeze_limit  = 股数 × 保护价 × 1.002
   从而不影响在用策略的份额），文件照常生成 → 既是"预演"姿态，也是"暂停"开关。
   详见 [SECOND_STRATEGY_SETUP.md](SECOND_STRATEGY_SETUP.md)
 - `DRY_RUN` 默认 **False**（直接实盘；改成 `True` 可做一次只记不下单的排练）
+- **AI 过滤器"不可用"不再静默（2026-12-30 实盘事故）**：`shared/ai_fundamental_filter.py` 在 **import 期**
+  就会抛异常——缺 `DASHSCOPE_API_KEY`/`ZHIPU_API_KEY` → `ValueError`；`ai_filter_config.json` 格式错 →
+  `JSONDecodeError`（是 `ValueError` 子类）；缺依赖（requests/openai/zai/baostock/bs4）→ `ImportError`。
+  `ptrade_target.py` 以前 `except (ImportError, ValueError):` 把它换成**透传桩**：策略写着 `ai_filter: true`，
+  实际**未过滤**，日志里却只有 `list loaded` 直接到 `archive`（20~40ms），**和真的 0 剔除长得一模一样**。
+  现在：① 记录 import 原因，启动即 ERROR（`[ai] 12-rule AI compliance filter NOT available: ...`）；
+  ② 策略 `ai_filter: true` 且模块不可用 → **默认拒绝生成本轮**（不写文件 → 云端当天不交易），
+  日志 `AI filter UNAVAILABLE (...) -> REFUSING to generate this round, NO file written`；
+  `ptrade_config.json` 设 `"ai_filter_unavailable_action": "pass"` 可改为照发（仍写 ERROR/UNFILTERED）；
+  ③ 真跑完会打印 `AI filter done in Xs: N -> M codes (removed K)`（成功也可见）；
+  ④ `python ptrade_target.py --check-ai` 一条命令查原因（OK 退 0，不可用退 2）
 - **账户读数保护**：`总资产 <= 0`（接口形状不对/读到空）→ 记 ERROR 并**整轮拒绝交易**，而不是拿 `现金/空槽数` 盲买
 - **名单去重**：目标名单里的重复代码只保留第一次出现（否则会被下两次单），并记 WARN + 审计里的 `dupes`
 - **ST 一律不买 + 报错**：ST 出现在名单里 = 上游（12 条规则过滤）出问题 → 该票记

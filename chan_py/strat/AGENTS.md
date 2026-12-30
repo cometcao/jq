@@ -278,6 +278,13 @@ ptrade/ptrade_rebalance_executor.py   云端策略（粘进 PTrade 编辑器的�
   （当预演用），但 `capital_ratio` 可写 **0 且不计入 1.0 合计** → 不影响在用策略的份额；文件里因此带
   `"enabled": false` → 云端 `initialize` **不注册** `run_daily`、`_run` 在**年龄/清仓判断之前**返回
   （`target says enabled=false -> ... ignores it completely`）。详见 [ptrade/SECOND_STRATEGY_SETUP.md](ptrade/SECOND_STRATEGY_SETUP.md)
+- **AI 过滤器不可用不再静默（2026-12-30）**：`shared/ai_fundamental_filter.py` 在 **import 期**就会抛异常
+  （缺 `DASHSCOPE_API_KEY`/`ZHIPU_API_KEY` → ValueError；`ai_filter_config.json` 坏 → JSONDecodeError；
+  缺 requests/openai/zai/baostock/bs4 → ImportError）。`ptrade_target.py` 以前把它吞成**透传桩**：
+  `ai_filter: true` 的策略其实**没过滤**、日志和"0 剔除"完全一样。现在：启动 ERROR 带原因；
+  模块不可用且 `ai_filter: true` → **默认拒绝生成本轮**（`ai_filter_unavailable_action: "pass"` 可改为照发，
+  仍写 ERROR/UNFILTERED）；成功时打印 `AI filter done in Xs: N -> M codes (removed K)`；
+  `python ptrade_target.py --check-ai` 一条命令查原因（OK 退 0，不可用退 2）。详见 notes §4.1.2
 - **只交易"当天"的名单（2026-10-19）**：目标文件 `generated_at` 不是今天 → 云端 **不交易 + 记 ERROR**
   （`target is NOT from today ... REFUSING to trade this round`，仓位原样不动）；`> MAX_TARGET_AGE_DAYS(7) 天`
   才**清该策略份额**。上传晚到/漏传的后果是"当天不交易"，不会再悄悄用昨天那份。

@@ -68,6 +68,61 @@ def main():
         print("  [SKIP] ai-filter stub check: requests/openai/baostock are missing in "
               "THIS python (the production python has them)")
 
+    print("test_ai_unavailable_is_not_silent")
+    # 2026-12-30: ai_fundamental_filter raised ValueError at import (missing API-key env var /
+    # malformed ai_filter_config.json -> JSONDecodeError is a ValueError) and ptrade_target
+    # swallowed it into an identity stub: low_valuation traded UNFILTERED with a clean log.
+    # Now the reason is reported, and by default no file is generated.
+    ok_msg = T.ai_filter_status()
+    check("ai_filter_status explains the current state", isinstance(ok_msg, tuple) and
+          len(ok_msg) == 2 and isinstance(ok_msg[1], str), str(ok_msg))
+    real_err, real_stub = T._AI_IMPORT_ERROR, T._ai_filter_stocks
+    T._AI_IMPORT_ERROR = "ValueError: 请设置环境变量 ZHIPU_API_KEY"
+    T._ai_filter_stocks = lambda codes, **kw: codes
+    try:
+        ok2, msg2 = T.ai_filter_status()
+        check("an unavailable filter reports the real reason",
+              ok2 is False and "ZHIPU_API_KEY" in msg2, "%s / %s" % (ok2, msg2))
+
+        demo = os.path.join(FIXTURE, "ai_unavailable")
+        shutil.rmtree(demo, ignore_errors=True)
+        os.makedirs(os.path.join(demo, "upload_file"))
+        lst = os.path.join(demo, "low_valuation_stocks.json")
+        with open(lst, "w", encoding="utf-8") as f:
+            json.dump(["600519.XSHG", "000858.XSHE"], f)
+        ctx = {"exchange_path": None, "upload_path": os.path.join(demo, "upload_file"),
+               "upload_name_tpl": "target_%s.json",
+               "config": {"ai_filter_unavailable_action": "skip"}}
+        strat_on = {"name": "low_valuation", "stock_list_file": lst, "trading_times": ["09:35"]}
+        logs = []
+        real_log = T.logging
+        T.logging = type("L", (), {
+            "info": staticmethod(lambda m, *a: logs.append(("INFO", m))),
+            "warning": staticmethod(lambda m, *a: logs.append(("WARN", m))),
+            "error": staticmethod(lambda m, *a: logs.append(("ERROR", m))),
+        })
+        try:
+            T._generate_pair(ctx, strat_on, "09:35")
+            out = os.path.join(demo, "upload_file", "target_low_valuation.json")
+            check("ai_filter on + filter unavailable -> NO file written (fail closed)",
+                  not os.path.exists(out), out)
+            check("the refusal is an ERROR naming the reason",
+                  any(lv == "ERROR" and "AI filter UNAVAILABLE" in m and "ZHIPU_API_KEY" in m
+                      for lv, m in logs), str(logs[-2:]))
+
+            ctx["config"]["ai_filter_unavailable_action"] = "pass"
+            logs[:] = []
+            T._generate_pair(ctx, strat_on, "09:35")
+            check("action=pass writes the list anyway, loudly",
+                  os.path.exists(out), out)
+            check("...and says it is UNFILTERED",
+                  any(lv == "ERROR" and "UNFILTERED" in m for lv, m in logs), str(logs[-2:]))
+        finally:
+            T.logging = real_log
+            shutil.rmtree(demo, ignore_errors=True)
+    finally:
+        T._AI_IMPORT_ERROR, T._ai_filter_stocks = real_err, real_stub
+
     print("test_upload_file_is_produced")
     if os.path.isdir(FIXTURE):
         shutil.rmtree(FIXTURE, ignore_errors=True)
